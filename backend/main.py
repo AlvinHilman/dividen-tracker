@@ -382,3 +382,67 @@ def get_wallet_balances(is_pluang_plus: bool = False, db: Session = Depends(get_
         "avg_fx_rate": round(avg_fx_rate, 2),
         "idx_stamp_duty_total": stamp_duty_total,
     }
+
+# --- KURS LIVE USD/IDR ---
+@app.get("/fx/live")
+def get_live_usd_idr():
+    try:
+        ticker = yf.Ticker("USDIDR=X")
+        rate = ticker.fast_info.last_price
+        if not rate:
+            return {"pair": "USD/IDR", "rate": 18419.0, "source": "fallback"}
+        return {"pair": "USD/IDR", "rate": round(float(rate), 2), "source": "yfinance"}
+    except Exception:
+        return {"pair": "USD/IDR", "rate": 18419.0, "source": "fallback"}
+
+
+# --- RIWAYAT WALLET & KONVERSI FX ---
+@app.get("/wallet/transactions", response_model=List[schemas.WalletTxResponse])
+def list_wallet_transactions(db: Session = Depends(get_db)):
+    return db.query(models.WalletTransaction).order_by(models.WalletTransaction.tx_date.desc()).all()
+
+
+@app.get("/wallet/conversions", response_model=List[schemas.FXConvertResponse])
+def list_fx_conversions(db: Session = Depends(get_db)):
+    return db.query(models.FXConversion).order_by(models.FXConversion.conv_date.desc()).all()
+
+
+# --- ENDPOINT DELETE (CRUD LENGKAP) ---
+@app.delete("/transactions/{tx_id}")
+def delete_transaction(tx_id: int, db: Session = Depends(get_db)):
+    tx = db.query(models.Transaction).filter(models.Transaction.id == tx_id).first()
+    if not tx:
+        raise HTTPException(status_code=404, detail="Transaksi tidak ditemukan")
+    db.delete(tx)
+    db.commit()
+    return {"message": "Transaksi berhasil dihapus", "id": tx_id}
+
+
+@app.delete("/dividends/{div_id}")
+def delete_dividend(div_id: int, db: Session = Depends(get_db)):
+    div = db.query(models.Dividend).filter(models.Dividend.id == div_id).first()
+    if not div:
+        raise HTTPException(status_code=404, detail="Data dividen tidak ditemukan")
+    db.delete(div)
+    db.commit()
+    return {"message": "Dividen berhasil dihapus", "id": div_id}
+
+
+@app.delete("/wallet/transactions/{wtx_id}")
+def delete_wallet_transaction(wtx_id: int, db: Session = Depends(get_db)):
+    wtx = db.query(models.WalletTransaction).filter(models.WalletTransaction.id == wtx_id).first()
+    if not wtx:
+        raise HTTPException(status_code=404, detail="Transaksi wallet tidak ditemukan")
+    db.delete(wtx)
+    db.commit()
+    return {"message": "Transaksi wallet berhasil dihapus", "id": wtx_id}
+
+
+@app.delete("/wallet/conversions/{fx_id}")
+def delete_fx_conversion(fx_id: int, db: Session = Depends(get_db)):
+    fx = db.query(models.FXConversion).filter(models.FXConversion.id == fx_id).first()
+    if not fx:
+        raise HTTPException(status_code=404, detail="Data konversi FX tidak ditemukan")
+    db.delete(fx)
+    db.commit()
+    return {"message": "Konversi FX berhasil dihapus", "id": fx_id}
