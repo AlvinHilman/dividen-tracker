@@ -7,6 +7,7 @@ import yfinance as yf
 from database import engine, Base, get_db
 import models
 import schemas
+import auth
 from fees import (
     calculate_stockbit_idx_fee,
     calculate_pluang_us_fee,
@@ -35,7 +36,43 @@ def read_root():
     return {"status": "ok", "message": "API dan Database PostgreSQL siap digunakan!"}
 
 
-# --- LIVE QUOTE SAHAM ---
+# ================= AUTH (MULTI-USER JWT) =================
+@app.post("/auth/register", response_model=schemas.TokenResponse)
+def register_user(user: schemas.UserRegister, db: Session = Depends(get_db)):
+    if db.query(models.User).filter(
+        (models.User.username == user.username) | (models.User.email == user.email)
+    ).first():
+        raise HTTPException(status_code=400, detail="Username atau email sudah terdaftar")
+
+    db_user = models.User(
+        username=user.username,
+        email=user.email,
+        hashed_password=auth.hash_password(user.password),
+    )
+    db.add(db_user)
+    db.commit()
+    db.refresh(db_user)
+
+    token = auth.create_access_token({"sub": str(db_user.id)})
+    return {"access_token": token, "token_type": "bearer", "user": db_user}
+
+
+@app.post("/auth/login", response_model=schemas.TokenResponse)
+def login_user(cred: schemas.UserLogin, db: Session = Depends(get_db)):
+    user = db.query(models.User).filter(models.User.username == cred.username).first()
+    if not user or not auth.verify_password(cred.password, user.hashed_password):
+        raise HTTPException(status_code=401, detail="Username atau password salah")
+
+    token = auth.create_access_token({"sub": str(user.id)})
+    return {"access_token": token, "token_type": "bearer", "user": user}
+
+
+@app.get("/auth/me", response_model=schemas.UserResponse)
+def get_me(current_user: models.User = Depends(auth.get_current_user)):
+    return current_user
+
+
+# ================= MARKET DATA (PUBLIK) =================
 @app.get("/quote/{ticker}")
 def get_stock_quote(ticker: str):
     try:
@@ -56,7 +93,78 @@ def get_stock_quote(ticker: str):
         raise HTTPException(status_code=400, detail=f"Gagal mengambil data: {str(e)}")
 
 
-# --- ENDPOINT BROKER ---
+@app.get("/fx/live")
+def get_live_usd_idr():
+    try:
+        ticker = yf.Ticker("USDIDR=X")
+        rate = ticker.fast_info.last_price
+        if not rate:
+            return {"pair": "USD/IDR", "rate": 18419.0, "source": "fallback"}
+        return {"pair": "USD/IDR", "rate": round(float(rate), 2), "source": "yfinance"}
+    except Exception:
+        return {"pair": "USD/IDR", "rate": 18419.0, "source": "fallback"}
+
+
+@app.get("/stocks/{ticker}/detail")
+def get_stock_detail(ticker: str, period: str = "6mo"):
+    """
+    period: 1mo, 3mo, 6mo, 1y, 5y, max
+    Mengembalikan data grafik harga (OHLC/Close) + Corporate Actions (Dividen & Stock Split).
+    """
+    symbol = ticker.upper()
+    try:
+        stock = yf.Ticker(symbol)
+        hist = stock.history(period=period)
+
+        chart = []
+        if hist is not None and not hist.empty:
+            for idx, row in hist.iterrows():
+                chart.append({
+                    "date": idx.strftime("%Y-%m-%d"),
+                    "close": round(float(row["Close"]), 2),
+                    "open": round(float(row["Open"]), 2),
+                    "high": round(float(row["High"]), 2),
+                    "low": round(float(row["Low"]), 2),
+                    "volume": int(row["Volume"]),
+                })
+
+        actions = []
+        corp = stock.actions
+        if corp is not None and not corp.empty:
+            recent_corp = corp.tail(15)
+            for idx, row in recent_corp.iterrows():
+                div_val = float(row.get("Dividends", 0.0))
+                split_val = float(row.get("Stock Splits", 0.0))
+                if div_val > 0:
+                    actions.append({
+                        "date": idx.strftime("%Y-%m-%d"),
+                        "type": "DIVIDEND",
+                        "value": round(div_val, 4),
+                    })
+                if split_val > 0:
+                    actions.append({
+                        "date": idx.strftime("%Y-%m-%d"),
+                        "type": "STOCK_SPLIT",
+                        "value": split_val,
+                    })
+        actions.reverse()
+
+        info = stock.info or {}
+        return {
+            "ticker": symbol,
+            "name": info.get("longName") or info.get("shortName") or symbol,
+            "sector": info.get("sector") or "-",
+            "currency": info.get("currency") or ("IDR" if symbol.endswith(".JK") else "USD"),
+            "dividend_yield_pct": round((info.get("dividendYield") or 0) * 100, 2),
+            "trailing_pe": round(info.get("trailingPE"), 2) if info.get("trailingPE") else None,
+            "chart": chart,
+            "corporate_actions": actions,
+        }
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Gagal memuat detail saham {symbol}: {str(e)}")
+
+
+# ================= BROKER =================
 @app.post("/brokers", response_model=schemas.BrokerResponse)
 def create_broker(broker: schemas.BrokerCreate, db: Session = Depends(get_db)):
     existing = db.query(models.Broker).filter(models.Broker.name == broker.name).first()
@@ -74,9 +182,13 @@ def list_brokers(db: Session = Depends(get_db)):
     return db.query(models.Broker).all()
 
 
-# --- ENDPOINT TRANSAKSI SAHAM ---
+# ================= TRANSAKSI SAHAM (PER USER) =================
 @app.post("/transactions", response_model=schemas.TransactionResponse)
-def create_transaction(tx: schemas.TransactionCreate, db: Session = Depends(get_db)):
+def create_transaction(
+    tx: schemas.TransactionCreate,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(auth.get_current_user),
+):
     broker = db.query(models.Broker).filter(models.Broker.id == tx.broker_id).first()
     if not broker:
         raise HTTPException(status_code=404, detail="Broker tidak ditemukan")
@@ -85,6 +197,7 @@ def create_transaction(tx: schemas.TransactionCreate, db: Session = Depends(get_
     data["ticker"] = data["ticker"].upper()
     data["market"] = data["market"].upper()
     data["tx_type"] = data["tx_type"].upper()
+    data["user_id"] = current_user.id
 
     db_tx = models.Transaction(**data)
     db.add(db_tx)
@@ -94,14 +207,71 @@ def create_transaction(tx: schemas.TransactionCreate, db: Session = Depends(get_
 
 
 @app.get("/transactions", response_model=List[schemas.TransactionResponse])
-def list_transactions(db: Session = Depends(get_db)):
-    return db.query(models.Transaction).order_by(models.Transaction.tx_date.desc()).all()
+def list_transactions(
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(auth.get_current_user),
+):
+    return (
+        db.query(models.Transaction)
+        .filter(models.Transaction.user_id == current_user.id)
+        .order_by(models.Transaction.tx_date.desc())
+        .all()
+    )
 
 
-# --- RINGKASAN PORTOFOLIO & AVERAGE PRICE ---
+@app.put("/transactions/{tx_id}", response_model=schemas.TransactionResponse)
+def update_transaction(
+    tx_id: int,
+    payload: schemas.TransactionUpdate,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(auth.get_current_user),
+):
+    tx = db.query(models.Transaction).filter(
+        models.Transaction.id == tx_id,
+        models.Transaction.user_id == current_user.id,
+    ).first()
+    if not tx:
+        raise HTTPException(status_code=404, detail="Transaksi tidak ditemukan")
+
+    for k, v in payload.model_dump(exclude_unset=True).items():
+        if isinstance(v, str) and k in ("ticker", "market", "tx_type"):
+            v = v.upper()
+        setattr(tx, k, v)
+    db.commit()
+    db.refresh(tx)
+    return tx
+
+
+@app.delete("/transactions/{tx_id}")
+def delete_transaction(
+    tx_id: int,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(auth.get_current_user),
+):
+    tx = db.query(models.Transaction).filter(
+        models.Transaction.id == tx_id,
+        models.Transaction.user_id == current_user.id,
+    ).first()
+    if not tx:
+        raise HTTPException(status_code=404, detail="Transaksi tidak ditemukan")
+    db.delete(tx)
+    db.commit()
+    return {"message": "Transaksi berhasil dihapus", "id": tx_id}
+
+
+# ================= RINGKASAN PORTOFOLIO (PER USER) =================
 @app.get("/portfolio/summary")
-def get_portfolio_summary(is_pluang_plus: bool = False, db: Session = Depends(get_db)):
-    transactions = db.query(models.Transaction).order_by(models.Transaction.tx_date.asc()).all()
+def get_portfolio_summary(
+    is_pluang_plus: bool = False,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(auth.get_current_user),
+):
+    transactions = (
+        db.query(models.Transaction)
+        .filter(models.Transaction.user_id == current_user.id)
+        .order_by(models.Transaction.tx_date.asc())
+        .all()
+    )
     holdings = {}
 
     for tx in transactions:
@@ -115,7 +285,6 @@ def get_portfolio_summary(is_pluang_plus: bool = False, db: Session = Depends(ge
             }
 
         gross = tx.shares * tx.price
-
         if tx.market == "IDX":
             fee = calculate_stockbit_idx_fee(gross, tx.tx_type, "STOCK")
         else:
@@ -169,9 +338,127 @@ def get_portfolio_summary(is_pluang_plus: bool = False, db: Session = Depends(ge
     return {"holdings": result}
 
 
-# --- ENDPOINT DIVIDEN TRACKER ---
+# ================= PORTFOLIO GROUP & TARGET REBALANCE =================
+@app.get("/groups", response_model=List[schemas.GroupResponse])
+def list_groups(
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(auth.get_current_user),
+):
+    return (
+        db.query(models.PortfolioGroup)
+        .filter(models.PortfolioGroup.user_id == current_user.id)
+        .all()
+    )
+
+
+@app.post("/groups", response_model=schemas.GroupResponse)
+def create_group(
+    grp: schemas.GroupCreate,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(auth.get_current_user),
+):
+    db_grp = models.PortfolioGroup(
+        user_id=current_user.id,
+        name=grp.name.strip(),
+        target_pct=grp.target_pct,
+    )
+    db.add(db_grp)
+    db.commit()
+    db.refresh(db_grp)
+    return db_grp
+
+
+@app.put("/groups/{group_id}", response_model=schemas.GroupResponse)
+def update_group(
+    group_id: int,
+    payload: schemas.GroupUpdate,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(auth.get_current_user),
+):
+    grp = db.query(models.PortfolioGroup).filter(
+        models.PortfolioGroup.id == group_id,
+        models.PortfolioGroup.user_id == current_user.id,
+    ).first()
+    if not grp:
+        raise HTTPException(status_code=404, detail="Grup tidak ditemukan")
+
+    for k, v in payload.model_dump(exclude_unset=True).items():
+        setattr(grp, k, v)
+    db.commit()
+    db.refresh(grp)
+    return grp
+
+
+@app.delete("/groups/{group_id}")
+def delete_group(
+    group_id: int,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(auth.get_current_user),
+):
+    grp = db.query(models.PortfolioGroup).filter(
+        models.PortfolioGroup.id == group_id,
+        models.PortfolioGroup.user_id == current_user.id,
+    ).first()
+    if not grp:
+        raise HTTPException(status_code=404, detail="Grup tidak ditemukan")
+
+    db.query(models.TickerGroupAssignment).filter(
+        models.TickerGroupAssignment.group_id == group_id,
+        models.TickerGroupAssignment.user_id == current_user.id,
+    ).delete()
+    db.delete(grp)
+    db.commit()
+    return {"message": "Grup berhasil dihapus"}
+
+
+@app.post("/groups/assign")
+def assign_ticker_group(
+    payload: schemas.TickerGroupAssign,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(auth.get_current_user),
+):
+    ticker = payload.ticker.upper()
+    existing = db.query(models.TickerGroupAssignment).filter(
+        models.TickerGroupAssignment.user_id == current_user.id,
+        models.TickerGroupAssignment.ticker == ticker,
+    ).first()
+
+    if payload.group_id is None:
+        if existing:
+            db.delete(existing)
+            db.commit()
+        return {"ticker": ticker, "group_id": None}
+
+    if existing:
+        existing.group_id = payload.group_id
+    else:
+        db.add(models.TickerGroupAssignment(
+            user_id=current_user.id,
+            ticker=ticker,
+            group_id=payload.group_id,
+        ))
+    db.commit()
+    return {"ticker": ticker, "group_id": payload.group_id}
+
+
+@app.get("/groups/assignments")
+def list_assignments(
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(auth.get_current_user),
+):
+    rows = db.query(models.TickerGroupAssignment).filter(
+        models.TickerGroupAssignment.user_id == current_user.id
+    ).all()
+    return {r.ticker: r.group_id for r in rows}
+
+
+# ================= DIVIDEN TRACKER & ANALITIK (PER USER) =================
 @app.post("/dividends", response_model=schemas.DividendResponse)
-def create_dividend(div: schemas.DividendCreate, db: Session = Depends(get_db)):
+def create_dividend(
+    div: schemas.DividendCreate,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(auth.get_current_user),
+):
     broker = db.query(models.Broker).filter(models.Broker.id == div.broker_id).first()
     if not broker:
         raise HTTPException(status_code=404, detail="Broker tidak ditemukan")
@@ -180,6 +467,7 @@ def create_dividend(div: schemas.DividendCreate, db: Session = Depends(get_db)):
     data["ticker"] = data["ticker"].upper()
     data["market"] = data["market"].upper()
     data["net_amount"] = round(data["gross_amount"] - data["tax_amount"], 2)
+    data["user_id"] = current_user.id
 
     db_div = models.Dividend(**data)
     db.add(db_div)
@@ -189,13 +477,69 @@ def create_dividend(div: schemas.DividendCreate, db: Session = Depends(get_db)):
 
 
 @app.get("/dividends", response_model=List[schemas.DividendResponse])
-def list_dividends(db: Session = Depends(get_db)):
-    return db.query(models.Dividend).order_by(models.Dividend.pay_date.desc()).all()
+def list_dividends(
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(auth.get_current_user),
+):
+    return (
+        db.query(models.Dividend)
+        .filter(models.Dividend.user_id == current_user.id)
+        .order_by(models.Dividend.pay_date.desc())
+        .all()
+    )
+
+
+@app.put("/dividends/{div_id}", response_model=schemas.DividendResponse)
+def update_dividend(
+    div_id: int,
+    payload: schemas.DividendUpdate,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(auth.get_current_user),
+):
+    div = db.query(models.Dividend).filter(
+        models.Dividend.id == div_id,
+        models.Dividend.user_id == current_user.id,
+    ).first()
+    if not div:
+        raise HTTPException(status_code=404, detail="Dividen tidak ditemukan")
+
+    for k, v in payload.model_dump(exclude_unset=True).items():
+        if isinstance(v, str) and k in ("ticker", "market"):
+            v = v.upper()
+        setattr(div, k, v)
+    div.net_amount = round(div.gross_amount - div.tax_amount, 2)
+    db.commit()
+    db.refresh(div)
+    return div
+
+
+@app.delete("/dividends/{div_id}")
+def delete_dividend(
+    div_id: int,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(auth.get_current_user),
+):
+    div = db.query(models.Dividend).filter(
+        models.Dividend.id == div_id,
+        models.Dividend.user_id == current_user.id,
+    ).first()
+    if not div:
+        raise HTTPException(status_code=404, detail="Data dividen tidak ditemukan")
+    db.delete(div)
+    db.commit()
+    return {"message": "Dividen berhasil dihapus", "id": div_id}
 
 
 @app.get("/dividends/summary")
-def get_dividend_summary(db: Session = Depends(get_db)):
-    dividends = db.query(models.Dividend).all()
+def get_dividend_summary(
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(auth.get_current_user),
+):
+    dividends = (
+        db.query(models.Dividend)
+        .filter(models.Dividend.user_id == current_user.id)
+        .all()
+    )
     total_idr = 0.0
     total_usd = 0.0
     by_ticker = {}
@@ -215,9 +559,40 @@ def get_dividend_summary(db: Session = Depends(get_db)):
     }
 
 
+@app.get("/dividends/analytics")
+def get_dividend_analytics(
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(auth.get_current_user),
+):
+    divs = (
+        db.query(models.Dividend)
+        .filter(models.Dividend.user_id == current_user.id)
+        .all()
+    )
+    monthly_idx = {f"{m:02d}": 0.0 for m in range(1, 13)}
+    monthly_usd = {f"{m:02d}": 0.0 for m in range(1, 13)}
+
+    for d in divs:
+        m_key = f"{d.pay_date.month:02d}"
+        if d.market == "IDX":
+            monthly_idx[m_key] += d.net_amount
+        else:
+            monthly_usd[m_key] += d.net_amount
+
+    months_chart = [
+        {"month": m, "idx": round(monthly_idx[m], 2), "usd": round(monthly_usd[m], 2)}
+        for m in sorted(monthly_idx.keys())
+    ]
+
+    return {
+        "monthly": months_chart,
+        "total_idr": round(sum(monthly_idx.values()), 2),
+        "total_usd": round(sum(monthly_usd.values()), 2),
+    }
+
+
 @app.get("/dividends/history/{ticker}")
 def get_dividend_history_from_yf(ticker: str):
-    """Tarik riwayat pembagian dividen terakhir langsung dari Yahoo Finance"""
     try:
         stock = yf.Ticker(ticker.upper())
         divs = stock.dividends
@@ -235,9 +610,13 @@ def get_dividend_history_from_yf(ticker: str):
         raise HTTPException(status_code=400, detail=f"Gagal mengambil riwayat dividen: {str(e)}")
 
 
-# --- ENDPOINT TOP UP / WITHDRAW WALLET ---
+# ================= WALLET & KONVERSI FX (PER USER) =================
 @app.post("/wallet/transactions", response_model=schemas.WalletTxResponse)
-def create_wallet_tx(wtx: schemas.WalletTxCreate, db: Session = Depends(get_db)):
+def create_wallet_tx(
+    wtx: schemas.WalletTxCreate,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(auth.get_current_user),
+):
     broker = db.query(models.Broker).filter(models.Broker.id == wtx.broker_id).first()
     if not broker:
         raise HTTPException(status_code=404, detail="Broker tidak ditemukan")
@@ -247,6 +626,7 @@ def create_wallet_tx(wtx: schemas.WalletTxCreate, db: Session = Depends(get_db))
     method = data.pop("payment_method").upper()
     data["currency"] = data["currency"].upper()
     data["tx_type"] = data["tx_type"].upper()
+    data["user_id"] = current_user.id
 
     if data["tx_type"] == "DEPOSIT" and platform == "PLUANG":
         fee_info = calculate_pluang_topup_fee(data["gross_amount"], method)
@@ -268,9 +648,42 @@ def create_wallet_tx(wtx: schemas.WalletTxCreate, db: Session = Depends(get_db))
     return db_wtx
 
 
-# --- ENDPOINT KONVERSI KURS (IDR <-> USD) ---
+@app.get("/wallet/transactions", response_model=List[schemas.WalletTxResponse])
+def list_wallet_transactions(
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(auth.get_current_user),
+):
+    return (
+        db.query(models.WalletTransaction)
+        .filter(models.WalletTransaction.user_id == current_user.id)
+        .order_by(models.WalletTransaction.tx_date.desc())
+        .all()
+    )
+
+
+@app.delete("/wallet/transactions/{wtx_id}")
+def delete_wallet_transaction(
+    wtx_id: int,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(auth.get_current_user),
+):
+    wtx = db.query(models.WalletTransaction).filter(
+        models.WalletTransaction.id == wtx_id,
+        models.WalletTransaction.user_id == current_user.id,
+    ).first()
+    if not wtx:
+        raise HTTPException(status_code=404, detail="Transaksi wallet tidak ditemukan")
+    db.delete(wtx)
+    db.commit()
+    return {"message": "Transaksi wallet berhasil dihapus", "id": wtx_id}
+
+
 @app.post("/wallet/convert", response_model=schemas.FXConvertResponse)
-def convert_currency(fx: schemas.FXConvertCreate, db: Session = Depends(get_db)):
+def convert_currency(
+    fx: schemas.FXConvertCreate,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(auth.get_current_user),
+):
     broker = db.query(models.Broker).filter(models.Broker.id == fx.broker_id).first()
     if not broker:
         raise HTTPException(status_code=404, detail="Broker tidak ditemukan")
@@ -280,6 +693,7 @@ def convert_currency(fx: schemas.FXConvertCreate, db: Session = Depends(get_db))
     if direction == "IDR_TO_USD":
         calc = calculate_pluang_fx_idr_to_usd(fx.amount, fx.mid_market_rate)
         db_fx = models.FXConversion(
+            user_id=current_user.id,
             broker_id=fx.broker_id,
             direction=direction,
             idr_amount=round(fx.amount, 2),
@@ -292,6 +706,7 @@ def convert_currency(fx: schemas.FXConvertCreate, db: Session = Depends(get_db))
     else:
         calc = calculate_pluang_fx_usd_to_idr(fx.amount, fx.mid_market_rate)
         db_fx = models.FXConversion(
+            user_id=current_user.id,
             broker_id=fx.broker_id,
             direction=direction,
             idr_amount=calc["idr_received"],
@@ -308,9 +723,42 @@ def convert_currency(fx: schemas.FXConvertCreate, db: Session = Depends(get_db))
     return db_fx
 
 
-# --- SALDO REAL-TIME WALLET (STOCKBIT IDR, PLUANG IDR, PLUANG USD) ---
+@app.get("/wallet/conversions", response_model=List[schemas.FXConvertResponse])
+def list_fx_conversions(
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(auth.get_current_user),
+):
+    return (
+        db.query(models.FXConversion)
+        .filter(models.FXConversion.user_id == current_user.id)
+        .order_by(models.FXConversion.conv_date.desc())
+        .all()
+    )
+
+
+@app.delete("/wallet/conversions/{fx_id}")
+def delete_fx_conversion(
+    fx_id: int,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(auth.get_current_user),
+):
+    fx = db.query(models.FXConversion).filter(
+        models.FXConversion.id == fx_id,
+        models.FXConversion.user_id == current_user.id,
+    ).first()
+    if not fx:
+        raise HTTPException(status_code=404, detail="Data konversi FX tidak ditemukan")
+    db.delete(fx)
+    db.commit()
+    return {"message": "Konversi FX berhasil dihapus", "id": fx_id}
+
+
 @app.get("/wallet/balances")
-def get_wallet_balances(is_pluang_plus: bool = False, db: Session = Depends(get_db)):
+def get_wallet_balances(
+    is_pluang_plus: bool = False,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(auth.get_current_user),
+):
     stockbit_idr = 0.0
     pluang_idr = 0.0
     pluang_usd = 0.0
@@ -319,11 +767,9 @@ def get_wallet_balances(is_pluang_plus: bool = False, db: Session = Depends(get_
 
     brokers = {b.id: b.name.upper() for b in db.query(models.Broker).all()}
 
-    # 1. Top Up / Withdraw
-    for w in db.query(models.WalletTransaction).all():
+    for w in db.query(models.WalletTransaction).filter(models.WalletTransaction.user_id == current_user.id).all():
         b_name = brokers.get(w.broker_id, "")
         sign = 1 if w.tx_type == "DEPOSIT" else -1
-
         if "PLUANG" in b_name:
             if w.currency == "IDR":
                 pluang_idr += sign * w.net_amount
@@ -332,8 +778,7 @@ def get_wallet_balances(is_pluang_plus: bool = False, db: Session = Depends(get_
         else:
             stockbit_idr += sign * w.net_amount
 
-    # 2. Konversi FX (IDR Pluang <-> USD Pluang)
-    for f in db.query(models.FXConversion).all():
+    for f in db.query(models.FXConversion).filter(models.FXConversion.user_id == current_user.id).all():
         if f.direction == "IDR_TO_USD":
             pluang_idr -= f.idr_amount
             pluang_usd += f.usd_amount
@@ -343,31 +788,22 @@ def get_wallet_balances(is_pluang_plus: bool = False, db: Session = Depends(get_
             pluang_usd -= f.usd_amount
             pluang_idr += f.idr_amount
 
-    # 3. Transaksi Saham
     daily_idx_volume = {}
-    for tx in db.query(models.Transaction).all():
+    for tx in db.query(models.Transaction).filter(models.Transaction.user_id == current_user.id).all():
         gross = tx.shares * tx.price
         if tx.market == "IDX":
             fee = calculate_stockbit_idx_fee(gross, tx.tx_type, "STOCK")
             day_key = str(tx.tx_date)
             daily_idx_volume[day_key] = daily_idx_volume.get(day_key, 0.0) + gross
-            if tx.tx_type == "BUY":
-                stockbit_idr -= (gross + fee)
-            else:
-                stockbit_idr += (gross - fee)
+            stockbit_idr += -(gross + fee) if tx.tx_type == "BUY" else (gross - fee)
         else:
             fee = calculate_pluang_us_fee(gross, tx.shares, tx.tx_type, is_pluang_plus)
-            if tx.tx_type == "BUY":
-                pluang_usd -= (gross + fee)
-            else:
-                pluang_usd += (gross - fee)
+            pluang_usd += -(gross + fee) if tx.tx_type == "BUY" else (gross - fee)
 
-    # Bea Meterai harian IDX jika total transaksi harian > Rp10.000.000
     stamp_duty_total = sum(10000.0 for vol in daily_idx_volume.values() if vol > 10_000_000)
     stockbit_idr -= stamp_duty_total
 
-    # 4. Dividen Bersih
-    for d in db.query(models.Dividend).all():
+    for d in db.query(models.Dividend).filter(models.Dividend.user_id == current_user.id).all():
         if d.market == "IDX":
             stockbit_idr += d.net_amount
         else:
@@ -382,67 +818,3 @@ def get_wallet_balances(is_pluang_plus: bool = False, db: Session = Depends(get_
         "avg_fx_rate": round(avg_fx_rate, 2),
         "idx_stamp_duty_total": stamp_duty_total,
     }
-
-# --- KURS LIVE USD/IDR ---
-@app.get("/fx/live")
-def get_live_usd_idr():
-    try:
-        ticker = yf.Ticker("USDIDR=X")
-        rate = ticker.fast_info.last_price
-        if not rate:
-            return {"pair": "USD/IDR", "rate": 18419.0, "source": "fallback"}
-        return {"pair": "USD/IDR", "rate": round(float(rate), 2), "source": "yfinance"}
-    except Exception:
-        return {"pair": "USD/IDR", "rate": 18419.0, "source": "fallback"}
-
-
-# --- RIWAYAT WALLET & KONVERSI FX ---
-@app.get("/wallet/transactions", response_model=List[schemas.WalletTxResponse])
-def list_wallet_transactions(db: Session = Depends(get_db)):
-    return db.query(models.WalletTransaction).order_by(models.WalletTransaction.tx_date.desc()).all()
-
-
-@app.get("/wallet/conversions", response_model=List[schemas.FXConvertResponse])
-def list_fx_conversions(db: Session = Depends(get_db)):
-    return db.query(models.FXConversion).order_by(models.FXConversion.conv_date.desc()).all()
-
-
-# --- ENDPOINT DELETE (CRUD LENGKAP) ---
-@app.delete("/transactions/{tx_id}")
-def delete_transaction(tx_id: int, db: Session = Depends(get_db)):
-    tx = db.query(models.Transaction).filter(models.Transaction.id == tx_id).first()
-    if not tx:
-        raise HTTPException(status_code=404, detail="Transaksi tidak ditemukan")
-    db.delete(tx)
-    db.commit()
-    return {"message": "Transaksi berhasil dihapus", "id": tx_id}
-
-
-@app.delete("/dividends/{div_id}")
-def delete_dividend(div_id: int, db: Session = Depends(get_db)):
-    div = db.query(models.Dividend).filter(models.Dividend.id == div_id).first()
-    if not div:
-        raise HTTPException(status_code=404, detail="Data dividen tidak ditemukan")
-    db.delete(div)
-    db.commit()
-    return {"message": "Dividen berhasil dihapus", "id": div_id}
-
-
-@app.delete("/wallet/transactions/{wtx_id}")
-def delete_wallet_transaction(wtx_id: int, db: Session = Depends(get_db)):
-    wtx = db.query(models.WalletTransaction).filter(models.WalletTransaction.id == wtx_id).first()
-    if not wtx:
-        raise HTTPException(status_code=404, detail="Transaksi wallet tidak ditemukan")
-    db.delete(wtx)
-    db.commit()
-    return {"message": "Transaksi wallet berhasil dihapus", "id": wtx_id}
-
-
-@app.delete("/wallet/conversions/{fx_id}")
-def delete_fx_conversion(fx_id: int, db: Session = Depends(get_db)):
-    fx = db.query(models.FXConversion).filter(models.FXConversion.id == fx_id).first()
-    if not fx:
-        raise HTTPException(status_code=404, detail="Data konversi FX tidak ditemukan")
-    db.delete(fx)
-    db.commit()
-    return {"message": "Konversi FX berhasil dihapus", "id": fx_id}
