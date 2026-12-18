@@ -40,3 +40,34 @@ class Dividend(Base):
     pay_date = Column(Date, nullable=False)
 
     broker = relationship("Broker")
+
+class WalletTransaction(Base):
+    __tablename__ = "wallet_transactions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    broker_id = Column(Integer, ForeignKey("brokers.id"), nullable=False)
+    currency = Column(String, nullable=False)       # "IDR" atau "USD"
+    tx_type = Column(String, nullable=False)        # "DEPOSIT", "WITHDRAW"
+    gross_amount = Column(Float, nullable=False)
+    fee_amount = Column(Float, default=0.0)
+    net_amount = Column(Float, nullable=False)
+    note = Column(String, default="")
+    tx_date = Column(Date, nullable=False)
+
+    broker = relationship("Broker")
+
+
+class FXConversion(Base):
+    __tablename__ = "fx_conversions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    broker_id = Column(Integer, ForeignKey("brokers.id"), nullable=False)
+    direction = Column(String, default="IDR_TO_USD")  # "IDR_TO_USD" atau "USD_TO_IDR"
+    idr_amount = Column(Float, nullable=False)
+    usd_amount = Column(Float, nullable=False)
+    mid_market_rate = Column(Float, nullable=False)
+    effective_rate = Column(Float, nullable=False)
+    spread_pct = Column(Float, default=0.002775)
+    conv_date = Column(Date, nullable=False)
+
+    broker = relationship("Broker")

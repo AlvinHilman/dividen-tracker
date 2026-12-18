@@ -1,17 +1,26 @@
 from fastapi import FastAPI, HTTPException, Depends
+from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 from typing import List
 import yfinance as yf
-from fastapi.middleware.cors import CORSMiddleware
 
 from database import engine, Base, get_db
 import models
 import schemas
+from fees import (
+    calculate_stockbit_idx_fee,
+    calculate_pluang_us_fee,
+    calculate_pluang_fx_idr_to_usd,
+    calculate_pluang_fx_usd_to_idr,
+    calculate_pluang_topup_fee,
+)
 
+# Otomatis membuat semua tabel di PostgreSQL jika belum ada
 Base.metadata.create_all(bind=engine)
 
 app = FastAPI(title="Dividend & Portfolio Aggregator API")
 
+# Aktifkan CORS agar frontend React (Vite) bisa memanggil API ini
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
@@ -20,10 +29,13 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
 @app.get("/")
 def read_root():
     return {"status": "ok", "message": "API dan Database PostgreSQL siap digunakan!"}
 
+
+# --- LIVE QUOTE SAHAM ---
 @app.get("/quote/{ticker}")
 def get_stock_quote(ticker: str):
     try:
@@ -43,6 +55,7 @@ def get_stock_quote(ticker: str):
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Gagal mengambil data: {str(e)}")
 
+
 # --- ENDPOINT BROKER ---
 @app.post("/brokers", response_model=schemas.BrokerResponse)
 def create_broker(broker: schemas.BrokerCreate, db: Session = Depends(get_db)):
@@ -55,11 +68,13 @@ def create_broker(broker: schemas.BrokerCreate, db: Session = Depends(get_db)):
     db.refresh(db_broker)
     return db_broker
 
+
 @app.get("/brokers", response_model=List[schemas.BrokerResponse])
 def list_brokers(db: Session = Depends(get_db)):
     return db.query(models.Broker).all()
 
-# --- ENDPOINT TRANSAKSI ---
+
+# --- ENDPOINT TRANSAKSI SAHAM ---
 @app.post("/transactions", response_model=schemas.TransactionResponse)
 def create_transaction(tx: schemas.TransactionCreate, db: Session = Depends(get_db)):
     broker = db.query(models.Broker).filter(models.Broker.id == tx.broker_id).first()
@@ -77,13 +92,15 @@ def create_transaction(tx: schemas.TransactionCreate, db: Session = Depends(get_
     db.refresh(db_tx)
     return db_tx
 
+
 @app.get("/transactions", response_model=List[schemas.TransactionResponse])
 def list_transactions(db: Session = Depends(get_db)):
     return db.query(models.Transaction).order_by(models.Transaction.tx_date.desc()).all()
 
+
 # --- RINGKASAN PORTOFOLIO & AVERAGE PRICE ---
 @app.get("/portfolio/summary")
-def get_portfolio_summary(db: Session = Depends(get_db)):
+def get_portfolio_summary(is_pluang_plus: bool = False, db: Session = Depends(get_db)):
     transactions = db.query(models.Transaction).order_by(models.Transaction.tx_date.asc()).all()
     holdings = {}
 
@@ -97,11 +114,14 @@ def get_portfolio_summary(db: Session = Depends(get_db)):
                 "total_cost": 0.0,
             }
 
-        broker = tx.broker
         gross = tx.shares * tx.price
 
+        if tx.market == "IDX":
+            fee = calculate_stockbit_idx_fee(gross, tx.tx_type, "STOCK")
+        else:
+            fee = calculate_pluang_us_fee(gross, tx.shares, tx.tx_type, is_pluang_plus)
+
         if tx.tx_type == "BUY":
-            fee = gross * broker.buy_fee_pct
             holdings[key]["shares"] += tx.shares
             holdings[key]["total_cost"] += (gross + fee)
         elif tx.tx_type == "SELL":
@@ -148,6 +168,7 @@ def get_portfolio_summary(db: Session = Depends(get_db)):
 
     return {"holdings": result}
 
+
 # --- ENDPOINT DIVIDEN TRACKER ---
 @app.post("/dividends", response_model=schemas.DividendResponse)
 def create_dividend(div: schemas.DividendCreate, db: Session = Depends(get_db)):
@@ -166,9 +187,11 @@ def create_dividend(div: schemas.DividendCreate, db: Session = Depends(get_db)):
     db.refresh(db_div)
     return db_div
 
+
 @app.get("/dividends", response_model=List[schemas.DividendResponse])
 def list_dividends(db: Session = Depends(get_db)):
     return db.query(models.Dividend).order_by(models.Dividend.pay_date.desc()).all()
+
 
 @app.get("/dividends/summary")
 def get_dividend_summary(db: Session = Depends(get_db)):
@@ -191,16 +214,16 @@ def get_dividend_summary(db: Session = Depends(get_db)):
         "breakdown_by_ticker": by_ticker,
     }
 
+
 @app.get("/dividends/history/{ticker}")
 def get_dividend_history_from_yf(ticker: str):
-    """Tarik riwayat pembagian dividen 1 tahun terakhir langsung dari Yahoo Finance"""
+    """Tarik riwayat pembagian dividen terakhir langsung dari Yahoo Finance"""
     try:
         stock = yf.Ticker(ticker.upper())
         divs = stock.dividends
         if divs is None or divs.empty:
             return {"ticker": ticker.upper(), "history": []}
 
-        # Ambil 10 pembagian dividen terakhir
         recent = divs.tail(10)
         history = [
             {"date": idx.strftime("%Y-%m-%d"), "amount_per_share": round(float(val), 4)}
@@ -211,3 +234,151 @@ def get_dividend_history_from_yf(ticker: str):
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Gagal mengambil riwayat dividen: {str(e)}")
 
+
+# --- ENDPOINT TOP UP / WITHDRAW WALLET ---
+@app.post("/wallet/transactions", response_model=schemas.WalletTxResponse)
+def create_wallet_tx(wtx: schemas.WalletTxCreate, db: Session = Depends(get_db)):
+    broker = db.query(models.Broker).filter(models.Broker.id == wtx.broker_id).first()
+    if not broker:
+        raise HTTPException(status_code=404, detail="Broker tidak ditemukan")
+
+    data = wtx.model_dump()
+    platform = data.pop("platform").upper()
+    method = data.pop("payment_method").upper()
+    data["currency"] = data["currency"].upper()
+    data["tx_type"] = data["tx_type"].upper()
+
+    if data["tx_type"] == "DEPOSIT" and platform == "PLUANG":
+        fee_info = calculate_pluang_topup_fee(data["gross_amount"], method)
+        data["fee_amount"] = fee_info["total_fee"]
+        data["net_amount"] = fee_info["net_amount"]
+        if not data["note"]:
+            data["note"] = f"Top Up Pluang ({method})"
+    elif data["tx_type"] == "DEPOSIT":
+        data["net_amount"] = round(data["gross_amount"] - data["fee_amount"], 2)
+        if not data["note"]:
+            data["note"] = f"Top Up Stockbit ({method})"
+    else:
+        data["net_amount"] = round(data["gross_amount"] + data["fee_amount"], 2)
+
+    db_wtx = models.WalletTransaction(**data)
+    db.add(db_wtx)
+    db.commit()
+    db.refresh(db_wtx)
+    return db_wtx
+
+
+# --- ENDPOINT KONVERSI KURS (IDR <-> USD) ---
+@app.post("/wallet/convert", response_model=schemas.FXConvertResponse)
+def convert_currency(fx: schemas.FXConvertCreate, db: Session = Depends(get_db)):
+    broker = db.query(models.Broker).filter(models.Broker.id == fx.broker_id).first()
+    if not broker:
+        raise HTTPException(status_code=404, detail="Broker tidak ditemukan")
+
+    direction = fx.direction.upper()
+
+    if direction == "IDR_TO_USD":
+        calc = calculate_pluang_fx_idr_to_usd(fx.amount, fx.mid_market_rate)
+        db_fx = models.FXConversion(
+            broker_id=fx.broker_id,
+            direction=direction,
+            idr_amount=round(fx.amount, 2),
+            usd_amount=calc["usd_received"],
+            mid_market_rate=fx.mid_market_rate,
+            effective_rate=calc["effective_rate"],
+            spread_pct=calc["spread_pct"],
+            conv_date=fx.conv_date,
+        )
+    else:
+        calc = calculate_pluang_fx_usd_to_idr(fx.amount, fx.mid_market_rate)
+        db_fx = models.FXConversion(
+            broker_id=fx.broker_id,
+            direction=direction,
+            idr_amount=calc["idr_received"],
+            usd_amount=round(fx.amount, 4),
+            mid_market_rate=fx.mid_market_rate,
+            effective_rate=calc["effective_rate"],
+            spread_pct=calc["spread_pct"],
+            conv_date=fx.conv_date,
+        )
+
+    db.add(db_fx)
+    db.commit()
+    db.refresh(db_fx)
+    return db_fx
+
+
+# --- SALDO REAL-TIME WALLET (STOCKBIT IDR, PLUANG IDR, PLUANG USD) ---
+@app.get("/wallet/balances")
+def get_wallet_balances(is_pluang_plus: bool = False, db: Session = Depends(get_db)):
+    stockbit_idr = 0.0
+    pluang_idr = 0.0
+    pluang_usd = 0.0
+    total_idr_converted = 0.0
+    total_usd_bought = 0.0
+
+    brokers = {b.id: b.name.upper() for b in db.query(models.Broker).all()}
+
+    # 1. Top Up / Withdraw
+    for w in db.query(models.WalletTransaction).all():
+        b_name = brokers.get(w.broker_id, "")
+        sign = 1 if w.tx_type == "DEPOSIT" else -1
+
+        if "PLUANG" in b_name:
+            if w.currency == "IDR":
+                pluang_idr += sign * w.net_amount
+            else:
+                pluang_usd += sign * w.net_amount
+        else:
+            stockbit_idr += sign * w.net_amount
+
+    # 2. Konversi FX (IDR Pluang <-> USD Pluang)
+    for f in db.query(models.FXConversion).all():
+        if f.direction == "IDR_TO_USD":
+            pluang_idr -= f.idr_amount
+            pluang_usd += f.usd_amount
+            total_idr_converted += f.idr_amount
+            total_usd_bought += f.usd_amount
+        else:
+            pluang_usd -= f.usd_amount
+            pluang_idr += f.idr_amount
+
+    # 3. Transaksi Saham
+    daily_idx_volume = {}
+    for tx in db.query(models.Transaction).all():
+        gross = tx.shares * tx.price
+        if tx.market == "IDX":
+            fee = calculate_stockbit_idx_fee(gross, tx.tx_type, "STOCK")
+            day_key = str(tx.tx_date)
+            daily_idx_volume[day_key] = daily_idx_volume.get(day_key, 0.0) + gross
+            if tx.tx_type == "BUY":
+                stockbit_idr -= (gross + fee)
+            else:
+                stockbit_idr += (gross - fee)
+        else:
+            fee = calculate_pluang_us_fee(gross, tx.shares, tx.tx_type, is_pluang_plus)
+            if tx.tx_type == "BUY":
+                pluang_usd -= (gross + fee)
+            else:
+                pluang_usd += (gross - fee)
+
+    # Bea Meterai harian IDX jika total transaksi harian > Rp10.000.000
+    stamp_duty_total = sum(10000.0 for vol in daily_idx_volume.values() if vol > 10_000_000)
+    stockbit_idr -= stamp_duty_total
+
+    # 4. Dividen Bersih
+    for d in db.query(models.Dividend).all():
+        if d.market == "IDX":
+            stockbit_idr += d.net_amount
+        else:
+            pluang_usd += d.net_amount
+
+    avg_fx_rate = (total_idr_converted / total_usd_bought) if total_usd_bought > 0 else 0.0
+
+    return {
+        "stockbit_idr_balance": round(stockbit_idr, 2),
+        "pluang_idr_balance": round(pluang_idr, 2),
+        "pluang_usd_balance": round(pluang_usd, 4),
+        "avg_fx_rate": round(avg_fx_rate, 2),
+        "idx_stamp_duty_total": stamp_duty_total,
+    }

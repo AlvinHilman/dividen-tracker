@@ -41,3 +41,43 @@ class DividendResponse(DividendCreate):
 
     class Config:
         from_attributes = True
+
+class WalletTxCreate(BaseModel):
+    broker_id: int
+    platform: str = "STOCKBIT"       # "STOCKBIT" atau "PLUANG"
+    payment_method: str = "RDN"      # "RDN", "BCA_DIRECT", "VA_BCA_BRI_MDR", "GOPAY", "USD_DIRECT"
+    currency: str = "IDR"            # "IDR" atau "USD"
+    tx_type: str = "DEPOSIT"         # "DEPOSIT" atau "WITHDRAW"
+    gross_amount: float
+    fee_amount: float = 0.0          # Otomatis dihitung jika platform == "PLUANG" & DEPOSIT
+    note: str = ""
+    tx_date: date
+
+class WalletTxResponse(WalletTxCreate):
+    id: int
+    net_amount: float
+
+    class Config:
+        from_attributes = True
+
+
+class FXConvertCreate(BaseModel):
+    broker_id: int
+    direction: str = "IDR_TO_USD"   # "IDR_TO_USD" atau "USD_TO_IDR"
+    amount: float                   # Nominal sumber (IDR jika IDR_TO_USD, USD jika USD_TO_IDR)
+    mid_market_rate: float          # Misal 18419
+    conv_date: date
+
+class FXConvertResponse(BaseModel):
+    id: int
+    broker_id: int
+    direction: str
+    idr_amount: float
+    usd_amount: float
+    mid_market_rate: float
+    effective_rate: float
+    spread_pct: float
+    conv_date: date
+
+    class Config:
+        from_attributes = True
