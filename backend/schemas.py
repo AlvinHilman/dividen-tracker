@@ -170,3 +170,7 @@ class TickerGroupAssign(BaseModel):
 class WatchlistCreate(BaseModel):
     market: str
     ticker: str
+
+class GroupAssign(BaseModel):
+    ticker: str
+    group_id: Optional[int] = None

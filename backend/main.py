@@ -165,7 +165,7 @@ def register(payload: schemas.UserRegister, db: Session = Depends(get_db)):
 @app.post("/auth/login")
 def login(payload: schemas.UserLogin, db: Session = Depends(get_db)):
     user = db.query(models.User).filter(models.User.username == payload.username).first()
-    if not user or not verify_password(payload.password, user.password_hash):
+    if not user or not verify_password(payload.password, user.hashed_password):
         raise HTTPException(status_code=401, detail="Username atau password salah")
 
     token = create_access_token({"sub": str(user.id)})
@@ -671,7 +671,7 @@ def delete_wallet_transaction(
 
 @app.post("/wallet/convert")
 def convert_fx(
-    payload: schemas.FxConvertCreate,
+    payload: schemas.FXConvertCreate,
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
 ):
