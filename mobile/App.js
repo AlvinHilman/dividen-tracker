@@ -294,7 +294,7 @@ function SearchScreen({ market, setMarket, api, onAddWatchlist }) {
           </View>
         )}
 
-        <Text style={styles.sectionTitle}>🔥 Populer ({market})</Text>
+        <Text style={styles.sectionTitle}>Populer ({market})</Text>
         {(market === "IDX"
           ? ["BBCA.JK", "BBRI.JK", "BMRI.JK", "TLKM.JK", "SIDO.JK"]
           : ["NVDA", "QQQ", "JEPI", "JEPQ", "O"]
@@ -309,8 +309,18 @@ function SearchScreen({ market, setMarket, api, onAddWatchlist }) {
   );
 }
 
-// --- 3. LAYAR PORTFOLIO + TOMBOL INPUT TRANSAKSI ---
-function PortfolioScreen({ market, setMarket, holdings, balances, onRefresh, refreshing, onOpenOrderModal }) {
+// --- 3. LAYAR PORTFOLIO + WALLET + TAX REPORT ---
+function PortfolioScreen({
+  market,
+  setMarket,
+  holdings,
+  balances,
+  taxReport,
+  onRefresh,
+  refreshing,
+  onOpenOrderModal,
+  onOpenWalletModal,
+}) {
   const activeCurrency = market === "US" ? "USD" : "IDR";
   const filtered = holdings.filter((h) => h.market === market);
   const tradingBalance = market === "IDX" ? balances.stockbit_idr_balance : balances.pluang_usd_balance;
@@ -334,6 +344,9 @@ function PortfolioScreen({ market, setMarket, holdings, balances, onRefresh, ref
               <Text style={[styles.marketBtnText, market === "US" && styles.marketBtnTextActive]}>US</Text>
             </TouchableOpacity>
           </View>
+          <TouchableOpacity onPress={onOpenWalletModal} style={styles.addCircleBtn}>
+            <Ionicons name="wallet-outline" size={18} color="#38bdf8" />
+          </TouchableOpacity>
           <TouchableOpacity onPress={() => onOpenOrderModal("TX")} style={styles.addCircleBtn}>
             <Ionicons name="add" size={20} color="#10b981" />
           </TouchableOpacity>
@@ -375,6 +388,41 @@ function PortfolioScreen({ market, setMarket, holdings, balances, onRefresh, ref
           </View>
         </View>
       </View>
+
+      {taxReport && (
+        <View style={[styles.summaryCard, { marginTop: 0, borderColor: "#1e3a5f" }]}>
+          <Text style={{ color: "#38bdf8", fontSize: 12, fontWeight: "700", marginBottom: 6 }}>
+            Tax & Realized P/L ({taxReport.year})
+          </Text>
+          {market === "IDX" ? (
+            <View style={styles.summaryGridRow}>
+              <View style={styles.summaryCol}>
+                <Text style={styles.summaryVal}>{formatMoney(taxReport.idx.realized_pl_idr, "IDR")}</Text>
+                <Text style={styles.summaryLabel}>Realized P/L</Text>
+              </View>
+              <View style={styles.summaryCol}>
+                <Text style={styles.summaryVal}>{formatMoney(taxReport.idx.pph_final_0_1_pct_idr, "IDR")}</Text>
+                <Text style={styles.summaryLabel}>PPh Final 0.1%</Text>
+              </View>
+              <View style={[styles.summaryCol, { alignItems: "flex-end" }]}>
+                <Text style={styles.summaryVal}>{formatMoney(taxReport.idx.dividend_tax_idr, "IDR")}</Text>
+                <Text style={styles.summaryLabel}>Pajak Dividen</Text>
+              </View>
+            </View>
+          ) : (
+            <View style={styles.summaryGridRow}>
+              <View style={styles.summaryCol}>
+                <Text style={styles.summaryVal}>{formatMoney(taxReport.us.realized_pl_usd, "USD")}</Text>
+                <Text style={styles.summaryLabel}>Realized P/L</Text>
+              </View>
+              <View style={[styles.summaryCol, { alignItems: "flex-end" }]}>
+                <Text style={styles.summaryVal}>{formatMoney(taxReport.us.dividend_tax_w8ben_usd, "USD")}</Text>
+                <Text style={styles.summaryLabel}>W-8BEN Tax</Text>
+              </View>
+            </View>
+          )}
+        </View>
+      )}
 
       <View style={styles.tableHeader}>
         <Text style={[styles.thText, { flex: 1.2 }]}>Code{"\n"}Shares</Text>
@@ -515,10 +563,11 @@ export default function App() {
   const [transactions, setTransactions] = useState([]);
   const [dividends, setDividends] = useState([]);
   const [brokers, setBrokers] = useState([]);
+  const [taxReport, setTaxReport] = useState(null);
 
   // Modal Form Transaksi / Dividen
   const [modalVisible, setModalVisible] = useState(false);
-  const [modalMode, setModalMode] = useState("TX"); // "TX" | "DIV"
+  const [modalMode, setModalMode] = useState("TX");
   const today = new Date().toISOString().split("T")[0];
   const [txTicker, setTxTicker] = useState("BBCA.JK");
   const [txType, setTxType] = useState("BUY");
@@ -527,7 +576,13 @@ export default function App() {
   const [divGross, setDivGross] = useState("25000");
   const [divTax, setDivTax] = useState("0");
 
-  // Auto-load token dari HP saat aplikasi dibuka
+  // Modal Form Wallet & Konversi FX
+  const [walletModalVisible, setWalletModalVisible] = useState(false);
+  const [walletMode, setWalletMode] = useState("TOPUP");
+  const [walletAccount, setWalletAccount] = useState("STOCKBIT_IDR");
+  const [walletAmount, setWalletAmount] = useState("1000000");
+  const [fxRate, setFxRate] = useState("16000");
+
   useEffect(() => {
     (async () => {
       try {
@@ -562,6 +617,13 @@ export default function App() {
       setTransactions(txRes.data || []);
       setDividends(divRes.data || []);
       setBrokers(brokerRes.data || []);
+
+      try {
+        const taxRes = await api.get("/analytics/tax-report?year=2026");
+        setTaxReport(taxRes.data);
+      } catch {
+        setTaxReport(null);
+      }
     } catch (err) {
       if (err.response?.status === 401) handleLogout();
       else console.log("Load error:", err.message);
@@ -611,6 +673,7 @@ export default function App() {
     setWatchlist({ IDX: [], US: [] });
     setTransactions([]);
     setDividends([]);
+    setTaxReport(null);
   };
 
   const handleAddWatchlist = async (mkt, ticker) => {
@@ -670,6 +733,41 @@ export default function App() {
       await loadAll();
     } catch (err) {
       Alert.alert("Gagal", err.response?.data?.detail || "Gagal menyimpan data");
+    }
+  };
+
+  const handleSubmitWallet = async () => {
+    const amt = Number(walletAmount);
+    if (!amt || amt <= 0) {
+      Alert.alert("Nominal tidak valid", "Masukkan angka lebih dari 0.");
+      return;
+    }
+    try {
+      if (walletMode === "TOPUP") {
+        await api.post("/wallet/transactions", {
+          account: walletAccount,
+          tx_type: "DEPOSIT",
+          amount: amt,
+          note: "Top up via Mobile",
+          tx_date: today,
+        });
+        Alert.alert("Berhasil", `Top up ${formatMoney(amt, "IDR")} tercatat!`);
+      } else {
+        const rate = Number(fxRate) || 16000;
+        const effectiveRate = rate * 1.002775;
+        await api.post("/wallet/fx-convert", {
+          from_currency: "IDR",
+          to_currency: "USD",
+          amount_idr: amt,
+          rate: effectiveRate,
+          tx_date: today,
+        });
+        Alert.alert("Konversi Berhasil", `${formatMoney(amt, "IDR")} → $${(amt / effectiveRate).toFixed(2)}`);
+      }
+      setWalletModalVisible(false);
+      await loadAll();
+    } catch (err) {
+      Alert.alert("Gagal", err.response?.data?.detail || "Gagal memproses wallet");
     }
   };
 
@@ -755,8 +853,10 @@ export default function App() {
               setMarket={setMarket}
               holdings={holdings}
               balances={balances}
+              taxReport={taxReport}
               onRefresh={loadAll}
               refreshing={refreshing}
+              onOpenWalletModal={() => setWalletModalVisible(true)}
               onOpenOrderModal={(mode) => {
                 setModalMode(mode);
                 setTxTicker(market === "IDX" ? "BBCA.JK" : "QQQ");
@@ -827,6 +927,55 @@ export default function App() {
 
             <TouchableOpacity onPress={handleSubmitOrderModal} style={[styles.primaryBtn, { alignItems: "center", paddingVertical: 12 }]}>
               <Text style={styles.primaryBtnText}>Simpan</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
+      {/* MODAL WALLET & KONVERSI FX */}
+      <Modal visible={walletModalVisible} transparent animationType="slide">
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalCard}>
+            <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
+              <Text style={styles.logoText}>Wallet & FX</Text>
+              <TouchableOpacity onPress={() => setWalletModalVisible(false)}>
+                <Ionicons name="close" size={22} color="#94a3b8" />
+              </TouchableOpacity>
+            </View>
+
+            <View style={{ flexDirection: "row", gap: 8, marginBottom: 12 }}>
+              <TouchableOpacity onPress={() => setWalletMode("TOPUP")} style={[styles.pill, walletMode === "TOPUP" && styles.pillActive]}>
+                <Text style={[styles.pillText, walletMode === "TOPUP" && styles.pillTextActive]}>Top Up IDR</Text>
+              </TouchableOpacity>
+              <TouchableOpacity onPress={() => setWalletMode("FX")} style={[styles.pill, walletMode === "FX" && styles.pillActive]}>
+                <Text style={[styles.pillText, walletMode === "FX" && styles.pillTextActive]}>Konversi → USD</Text>
+              </TouchableOpacity>
+            </View>
+
+            {walletMode === "TOPUP" ? (
+              <View style={{ flexDirection: "row", gap: 8, marginBottom: 12 }}>
+                {["STOCKBIT_IDR", "PLUANG_IDR"].map((acc) => (
+                  <TouchableOpacity key={acc} onPress={() => setWalletAccount(acc)} style={[styles.pill, { flex: 1, alignItems: "center" }, walletAccount === acc && styles.pillActive]}>
+                    <Text style={[styles.pillText, walletAccount === acc && styles.pillTextActive]}>
+                      {acc === "STOCKBIT_IDR" ? "Stockbit" : "Pluang"}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+            ) : (
+              <>
+                <TextInput style={styles.authInput} placeholder="Kurs dasar USD/IDR (cth: 16000)" placeholderTextColor="#64748b" keyboardType="numeric" value={fxRate} onChangeText={setFxRate} />
+                <Text style={[styles.subText, { marginBottom: 8 }]}>
+                  Estimasi dapat (setelah spread 0.2775%): $
+                  {(Number(walletAmount || 0) / ((Number(fxRate) || 16000) * 1.002775)).toFixed(2)}
+                </Text>
+              </>
+            )}
+
+            <TextInput style={styles.authInput} placeholder="Nominal IDR" placeholderTextColor="#64748b" keyboardType="numeric" value={walletAmount} onChangeText={setWalletAmount} />
+
+            <TouchableOpacity onPress={handleSubmitWallet} style={[styles.primaryBtn, { alignItems: "center", paddingVertical: 12 }]}>
+              <Text style={styles.primaryBtnText}>{walletMode === "TOPUP" ? "Simpan Top Up" : "Konversi Sekarang"}</Text>
             </TouchableOpacity>
           </View>
         </View>
