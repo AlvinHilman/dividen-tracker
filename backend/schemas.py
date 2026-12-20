@@ -166,3 +166,7 @@ class GroupResponse(BaseModel):
 class TickerGroupAssign(BaseModel):
     ticker: str
     group_id: Optional[int] = None
+
+class WatchlistCreate(BaseModel):
+    market: str
+    ticker: str

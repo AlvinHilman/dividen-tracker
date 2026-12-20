@@ -103,3 +103,11 @@ class FXConversion(Base):
     conv_date = Column(Date, nullable=False)
 
     broker = relationship("Broker")
+
+class WatchlistItem(Base):
+    __tablename__ = "watchlist_items"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    market = Column(String(10), nullable=False)  # "IDX" atau "US"
+    ticker = Column(String(20), nullable=False)

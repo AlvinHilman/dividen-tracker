@@ -50,11 +50,6 @@ function formatMoney(amount, currency = "IDR") {
   }).format(amount || 0);
 }
 
-const DEFAULT_WATCHLIST = {
-  IDX: ["BBCA.JK", "BBRI.JK", "BMRI.JK", "SIDO.JK", "SMSM.JK", "BUMI.JK"],
-  US: ["QQQ", "NVDA", "JEPI", "JEPQ", "O"],
-};
-
 export default function App() {
   // --- AUTH ---
   const [token, setToken] = useState(localStorage.getItem("auth_token") || "");
@@ -63,23 +58,16 @@ export default function App() {
   const [authForm, setAuthForm] = useState({ username: "", email: "", password: "" });
 
   // --- NAVIGASI TERMINAL ---
-  const [market, setMarket] = useState("IDX"); // "IDX" | "US"
-  const [leftTab, setLeftTab] = useState("portfolio"); // "portfolio" | "watchlist"
-  const [topTab, setTopTab] = useState("chart"); // "chart" | "corp" | "dividend" | "trade" | "wallet"
-  const [bottomTab, setBottomTab] = useState("stocks"); // "stocks" | "orders" | "dividends" | "wallet" | "groups"
+  const [market, setMarket] = useState("IDX");
+  const [leftTab, setLeftTab] = useState("portfolio");
+  const [topTab, setTopTab] = useState("chart");
+  const [bottomTab, setBottomTab] = useState("stocks");
   const [portfolioFilter, setPortfolioFilter] = useState("ALL");
   const [isPluangPlus, setIsPluangPlus] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
 
-  // --- WATCHLIST (localStorage) ---
-  const [watchlist, setWatchlist] = useState(() => {
-    try {
-      const saved = localStorage.getItem("terminal_watchlist");
-      return saved ? JSON.parse(saved) : DEFAULT_WATCHLIST;
-    } catch {
-      return DEFAULT_WATCHLIST;
-    }
-  });
+  // --- WATCHLIST (PostgreSQL) ---
+  const [watchlist, setWatchlist] = useState({ IDX: [], US: [] });
   const [newWatchTicker, setNewWatchTicker] = useState("");
 
   // --- DATA API ---
@@ -175,6 +163,7 @@ export default function App() {
     setDividends([]);
     setWalletTxs([]);
     setGroups([]);
+    setWatchlist({ IDX: [], US: [] });
   };
 
   // --- LOAD DATA ---
@@ -182,25 +171,38 @@ export default function App() {
     if (!token) return;
     setLoading(true);
     try {
-      const [meRes, portRes, divRes, analyticsRes, brokerRes, balRes, fxRes, txRes, divListRes, wtxRes, grpRes, assignRes] =
-        await Promise.all([
-          api.get("/auth/me"),
-          api.get(`/portfolio/summary?is_pluang_plus=${plusFlag}`),
-          api.get("/dividends/summary"),
-          api.get("/dividends/analytics"),
-          api.get("/brokers"),
-          api.get(`/wallet/balances?is_pluang_plus=${plusFlag}`),
-          api.get("/fx/live"),
-          api.get("/transactions"),
-          api.get("/dividends"),
-          api.get("/wallet/transactions"),
-          api.get("/groups"),
-          api.get("/groups/assignments"),
-        ]);
+      const [
+        meRes,
+        portRes,
+        divRes,
+        analyticsRes,
+        brokerRes,
+        balRes,
+        fxRes,
+        txRes,
+        divListRes,
+        wtxRes,
+        grpRes,
+        assignRes,
+        watchRes,
+      ] = await Promise.all([
+        api.get("/auth/me"),
+        api.get(`/portfolio/summary?is_pluang_plus=${plusFlag}`),
+        api.get("/dividends/summary"),
+        api.get("/dividends/analytics"),
+        api.get("/brokers"),
+        api.get(`/wallet/balances?is_pluang_plus=${plusFlag}`),
+        api.get("/fx/live"),
+        api.get("/transactions"),
+        api.get("/dividends"),
+        api.get("/wallet/transactions"),
+        api.get("/groups"),
+        api.get("/groups/assignments"),
+        api.get("/watchlist"),
+      ]);
 
       setUser(meRes.data);
-      const h = portRes.data.holdings || [];
-      setHoldings(h);
+      setHoldings(portRes.data.holdings || []);
       setDivSummary(divRes.data || { total_net_idr: 0, total_net_usd: 0, breakdown_by_ticker: {} });
       setDivAnalytics(analyticsRes.data || { monthly: [] });
       setBrokers(brokerRes.data || []);
@@ -213,6 +215,7 @@ export default function App() {
       setWalletTxs(wtxRes.data || []);
       setGroups(grpRes.data || []);
       setAssignments(assignRes.data || {});
+      setWatchlist(watchRes.data || { IDX: [], US: [] });
 
       if (brokerRes.data.length > 0) {
         const firstId = brokerRes.data[0].id;
@@ -260,7 +263,7 @@ export default function App() {
   const handleSwitchMarket = (m) => {
     setMarket(m);
     const firstHolding = holdings.find((h) => h.market === m);
-    const nextTicker = firstHolding?.ticker || watchlist[m][0] || (m === "IDX" ? "BBCA.JK" : "QQQ");
+    const nextTicker = firstHolding?.ticker || watchlist[m]?.[0] || (m === "IDX" ? "BBCA.JK" : "QQQ");
     setTxForm((p) => ({ ...p, ticker: nextTicker, shares: m === "IDX" ? 100 : 1 }));
     setDivForm((p) => ({ ...p, ticker: nextTicker }));
     loadStockDetail(nextTicker, stockPeriod);
@@ -275,23 +278,34 @@ export default function App() {
     }
   };
 
-  // --- WATCHLIST HANDLERS ---
-  const handleAddWatchlist = (e) => {
+  // --- WATCHLIST (POSTGRESQL) ---
+  const handleAddWatchlist = async (e) => {
     e.preventDefault();
     const cleaned = newWatchTicker.trim().toUpperCase();
     if (!cleaned) return;
-    if (watchlist[market].includes(cleaned)) return setNewWatchTicker("");
-    const updated = { ...watchlist, [market]: [...watchlist[market], cleaned] };
-    setWatchlist(updated);
-    localStorage.setItem("terminal_watchlist", JSON.stringify(updated));
-    setNewWatchTicker("");
+    try {
+      await api.post("/watchlist", { market, ticker: cleaned });
+      setWatchlist((prev) => ({
+        ...prev,
+        [market]: prev[market].includes(cleaned) ? prev[market] : [...prev[market], cleaned],
+      }));
+      setNewWatchTicker("");
+    } catch (err) {
+      alert(err.response?.data?.detail || "Gagal menambahkan ke watchlist");
+    }
   };
 
-  const handleRemoveWatchlist = (ticker, e) => {
+  const handleRemoveWatchlist = async (ticker, e) => {
     e.stopPropagation();
-    const updated = { ...watchlist, [market]: watchlist[market].filter((t) => t !== ticker) };
-    setWatchlist(updated);
-    localStorage.setItem("terminal_watchlist", JSON.stringify(updated));
+    try {
+      await api.delete(`/watchlist/${market}/${ticker}`);
+      setWatchlist((prev) => ({
+        ...prev,
+        [market]: prev[market].filter((t) => t !== ticker),
+      }));
+    } catch (err) {
+      alert(err.response?.data?.detail || "Gagal menghapus dari watchlist");
+    }
   };
 
   // --- CRUD HANDLERS ---
@@ -513,7 +527,6 @@ export default function App() {
     value: Number((h.market === "US" ? h.market_value * liveFx : h.market_value).toFixed(0)),
   }));
 
-  // --- ESTIMASI FEE & PAJAK REAL-TIME ---
   const estTx =
     market === "IDX"
       ? calcIdxFee(txForm.tx_type, txForm.shares, txForm.price)
@@ -768,7 +781,6 @@ export default function App() {
 
           {/* 4. RIGHT WORKSPACE */}
           <main style={{ flex: 1, display: "flex", flexDirection: "column", overflow: "hidden" }}>
-            {/* ATAS: GRAFIK / CORP ACTION / DIVIDEN / FORM INPUT */}
             <section style={{ flex: 1.15, display: "flex", flexDirection: "column", borderBottom: "2px solid #262b33", overflow: "hidden", background: "#121417" }}>
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", borderBottom: "1px solid #262b33", padding: "0 16px", background: "#16191e", flexShrink: 0 }}>
                 <div style={{ display: "flex", gap: 18 }}>
