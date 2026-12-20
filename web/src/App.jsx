@@ -1,11 +1,9 @@
 import { useEffect, useState } from "react";
 import axios from "axios";
 import {
-  TrendingUp,
   Wallet,
   RefreshCw,
   PlusCircle,
-  Coins,
   ArrowLeftRight,
   Trash2,
   Briefcase,
@@ -31,6 +29,8 @@ import {
   LineChart,
   Line,
 } from "recharts";
+import MiniSparkline from "./components/MiniSparkline";
+import { calcIdxFee, calcUsFee, calcWalletFee, calcFxConversion } from "./utils/fees";
 
 const API_URL = "http://127.0.0.1:8000";
 const COLORS = ["#10b981", "#3b82f6", "#f59e0b", "#8b5cf6", "#ec4899", "#06b6d4"];
@@ -493,10 +493,6 @@ export default function App() {
   const tradingBalance = market === "IDX" ? balances.stockbit_idr_balance : balances.pluang_usd_balance;
   const totalEquity = tradingBalance + totalMarketValue;
 
-  const idxVal = holdings.filter((h) => h.market === "IDX").reduce((s, h) => s + h.market_value, 0);
-  const usVal = holdings.filter((h) => h.market === "US").reduce((s, h) => s + h.market_value, 0);
-  const totalStockValueIDR = idxVal + usVal * liveFx;
-
   const dividendMonthlyData = (divAnalytics.monthly || []).map((m) => ({
     month: m.month,
     amount: market === "IDX" ? m.idx : m.usd,
@@ -516,6 +512,14 @@ export default function App() {
     name: h.ticker,
     value: Number((h.market === "US" ? h.market_value * liveFx : h.market_value).toFixed(0)),
   }));
+
+  // --- ESTIMASI FEE & PAJAK REAL-TIME ---
+  const estTx =
+    market === "IDX"
+      ? calcIdxFee(txForm.tx_type, txForm.shares, txForm.price)
+      : calcUsFee(txForm.tx_type, txForm.shares, txForm.price, isPluangPlus);
+  const estWallet = calcWalletFee(walletForm.payment_method, walletForm.gross_amount);
+  const estFx = calcFxConversion(fxForm.direction, fxForm.amount, fxForm.mid_market_rate);
 
   const railBtn = (active) => ({
     background: "transparent",
@@ -570,7 +574,7 @@ export default function App() {
         <header style={{ height: 46, background: "#181b20", borderBottom: "1px solid #262b33", padding: "0 16px", display: "flex", alignItems: "center", justifyContent: "space-between", flexShrink: 0 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
             <span style={{ fontWeight: 800, fontSize: 15, color: "#fff" }}>{selectedTicker}</span>
-            <span style={{ fontSize: 12, color: "#94a3b8" }}>{stockDetail?.name || "Loading..."}</span>
+            <span style={{ fontSize: 12, color: "#94a3b8" }}>{stockDetail?.name || (loading ? "Memuat..." : "Loading...")}</span>
             <span style={{ fontSize: 10, padding: "2px 7px", borderRadius: 4, background: "rgba(16,185,129,0.15)", color: "#10b981", border: "1px solid rgba(16,185,129,0.3)", fontWeight: 600 }}>
               {market === "IDX" ? "IDX • Stockbit" : "US • Pluang"}
             </span>
@@ -594,8 +598,7 @@ export default function App() {
         {/* WORKSPACE SPLIT */}
         <div style={{ flex: 1, display: "flex", overflow: "hidden" }}>
           {/* 3. LEFT PANEL: SAHAM ID / US + PORTFOLIO / WATCHLIST */}
-          <aside style={{ width: 290, background: "#15181c", borderRight: "1px solid #262b33", display: "flex", flexDirection: "column", flexShrink: 0 }}>
-            {/* Switch Market: Saham ID & Saham US */}
+          <aside style={{ width: 295, background: "#15181c", borderRight: "1px solid #262b33", display: "flex", flexDirection: "column", flexShrink: 0 }}>
             <div style={{ padding: 10, borderBottom: "1px solid #262b33" }}>
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", background: "#0f1215", padding: 3, borderRadius: 7, gap: 3 }}>
                 <button
@@ -630,7 +633,6 @@ export default function App() {
                 </button>
               </div>
 
-              {/* Switch Portfolio / Watchlist */}
               <div style={{ display: "flex", gap: 6, marginTop: 10 }}>
                 <button
                   onClick={() => setLeftTab("watchlist")}
@@ -666,7 +668,6 @@ export default function App() {
                 </button>
               </div>
 
-              {/* Add Watchlist Form */}
               {leftTab === "watchlist" && (
                 <form onSubmit={handleAddWatchlist} style={{ display: "flex", gap: 6, marginTop: 8 }}>
                   <input
@@ -682,7 +683,6 @@ export default function App() {
               )}
             </div>
 
-            {/* List Saham */}
             <div style={{ flex: 1, overflowY: "auto" }}>
               {leftTab === "portfolio" ? (
                 marketHoldings.length === 0 ? (
@@ -696,21 +696,23 @@ export default function App() {
                         key={h.ticker}
                         onClick={() => selectStock(h.ticker)}
                         style={{
-                          padding: "10px 14px",
+                          padding: "10px 12px",
                           borderBottom: "1px solid #1e232a",
                           display: "flex",
                           justifyContent: "space-between",
                           alignItems: "center",
+                          gap: 8,
                           cursor: "pointer",
                           background: active ? "#1f242c" : "transparent",
                         }}
                       >
-                        <div>
-                          <div style={{ fontWeight: 700, fontSize: 13, color: "#fff" }}>{h.ticker}</div>
-                          <div style={{ fontSize: 10, color: "#64748b" }}>{h.shares} lbr • Avg {formatMoney(h.avg_price, h.currency)}</div>
+                        <div style={{ minWidth: 85 }}>
+                          <div style={{ fontWeight: 700, fontSize: 12, color: "#fff" }}>{h.ticker}</div>
+                          <div style={{ fontSize: 10, color: "#64748b" }}>{h.shares} lbr</div>
                         </div>
-                        <div style={{ textAlign: "right" }}>
-                          <div style={{ fontWeight: 600, fontSize: 13, color: "#fff" }}>{formatMoney(h.current_price, h.currency)}</div>
+                        <MiniSparkline isUp={isUp} seed={h.ticker.charCodeAt(0)} />
+                        <div style={{ textAlign: "right", minWidth: 80 }}>
+                          <div style={{ fontWeight: 600, fontSize: 12, color: "#fff" }}>{formatMoney(h.current_price, h.currency)}</div>
                           <div style={{ fontSize: 10, color: isUp ? "#10b981" : "#f43f5e" }}>
                             {isUp ? "+" : ""}{h.unrealized_pl_pct}%
                           </div>
@@ -728,7 +730,7 @@ export default function App() {
                       key={t}
                       onClick={() => selectStock(t)}
                       style={{
-                        padding: "10px 14px",
+                        padding: "10px 12px",
                         borderBottom: "1px solid #1e232a",
                         display: "flex",
                         justifyContent: "space-between",
@@ -738,7 +740,7 @@ export default function App() {
                       }}
                     >
                       <div>
-                        <div style={{ fontWeight: 700, fontSize: 13, color: "#fff" }}>{t}</div>
+                        <div style={{ fontWeight: 700, fontSize: 12, color: "#fff" }}>{t}</div>
                         <div style={{ fontSize: 10, color: "#64748b" }}>{h ? "Dimiliki" : "Pantauan"}</div>
                       </div>
                       <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -768,7 +770,6 @@ export default function App() {
           <main style={{ flex: 1, display: "flex", flexDirection: "column", overflow: "hidden" }}>
             {/* ATAS: GRAFIK / CORP ACTION / DIVIDEN / FORM INPUT */}
             <section style={{ flex: 1.15, display: "flex", flexDirection: "column", borderBottom: "2px solid #262b33", overflow: "hidden", background: "#121417" }}>
-              {/* Tab Atas */}
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", borderBottom: "1px solid #262b33", padding: "0 16px", background: "#16191e", flexShrink: 0 }}>
                 <div style={{ display: "flex", gap: 18 }}>
                   {[
@@ -820,7 +821,6 @@ export default function App() {
                 )}
               </div>
 
-              {/* Konten Panel Atas */}
               <div style={{ flex: 1, padding: 14, overflowY: "auto" }}>
                 {topTab === "chart" && (
                   <div style={{ height: "100%", display: "flex", flexDirection: "column" }}>
@@ -916,6 +916,10 @@ export default function App() {
                       <input type="number" step="any" placeholder="Lembar" value={txForm.shares} onChange={(e) => setTxForm({ ...txForm, shares: e.target.value })} required style={inputStyle} />
                       <input type="number" step="any" placeholder={`Harga (${activeCurrency})`} value={txForm.price} onChange={(e) => setTxForm({ ...txForm, price: e.target.value })} required style={inputStyle} />
                       <input type="date" value={txForm.tx_date} onChange={(e) => setTxForm({ ...txForm, tx_date: e.target.value })} required style={inputStyle} />
+                      <div style={{ gridColumn: "1 / -1", background: "#0f1215", border: "1px solid #262b33", borderRadius: 6, padding: "7px 10px", fontSize: 11, color: "#94a3b8", display: "flex", justifyContent: "space-between" }}>
+                        <span>Est. Fee{market === "IDX" && estTx.stampDuty > 0 ? " + Meterai" : ""}: <strong style={{ color: "#facc15" }}>{formatMoney(estTx.totalFee, activeCurrency)}</strong></span>
+                        <span>Total {txForm.tx_type === "BUY" ? "Keluar" : "Masuk"}: <strong style={{ color: "#fff" }}>{formatMoney(estTx.net, activeCurrency)}</strong></span>
+                      </div>
                       <button type="submit" style={{ gridColumn: "1 / -1", padding: 8, borderRadius: 6, background: "#10b981", color: "#052e16", border: "none", fontWeight: 700, cursor: "pointer", fontSize: 12 }}>
                         Simpan Transaksi
                       </button>
@@ -963,6 +967,10 @@ export default function App() {
                       </select>
                       <input type="number" step="any" placeholder="Nominal Kotor" value={walletForm.gross_amount} onChange={(e) => setWalletForm({ ...walletForm, gross_amount: e.target.value })} required style={inputStyle} />
                       <input type="date" value={walletForm.tx_date} onChange={(e) => setWalletForm({ ...walletForm, tx_date: e.target.value })} required style={inputStyle} />
+                      <div style={{ gridColumn: "1 / -1", background: "#0f1215", border: "1px solid #262b33", borderRadius: 6, padding: "7px 10px", fontSize: 11, color: "#94a3b8", display: "flex", justifyContent: "space-between" }}>
+                        <span>Biaya Admin + PPN: <strong style={{ color: "#facc15" }}>{formatMoney(estWallet.fee, "IDR")}</strong></span>
+                        <span>Saldo Masuk: <strong style={{ color: "#10b981" }}>{formatMoney(estWallet.net, "IDR")}</strong></span>
+                      </div>
                       <button type="submit" style={{ gridColumn: "1 / -1", padding: 8, borderRadius: 6, background: "#2563eb", color: "#fff", border: "none", fontWeight: 700, cursor: "pointer", fontSize: 12 }}>
                         Simpan Wallet
                       </button>
@@ -982,6 +990,10 @@ export default function App() {
                       <input type="number" step="any" placeholder="Nominal" value={fxForm.amount} onChange={(e) => setFxForm({ ...fxForm, amount: e.target.value })} required style={inputStyle} />
                       <input type="number" step="any" placeholder="Kurs Mid-Market" value={fxForm.mid_market_rate} onChange={(e) => setFxForm({ ...fxForm, mid_market_rate: e.target.value })} required style={inputStyle} />
                       <input type="date" value={fxForm.conv_date} onChange={(e) => setFxForm({ ...fxForm, conv_date: e.target.value })} required style={{ ...inputStyle, gridColumn: "1 / -1" }} />
+                      <div style={{ gridColumn: "1 / -1", background: "#0f1215", border: "1px solid #262b33", borderRadius: 6, padding: "7px 10px", fontSize: 11, color: "#94a3b8", display: "flex", justifyContent: "space-between" }}>
+                        <span>Kurs Efektif: <strong style={{ color: "#fff" }}>{formatMoney(estFx.effectiveRate, "IDR")}</strong></span>
+                        <span>Estimasi Diterima: <strong style={{ color: "#38bdf8" }}>{formatMoney(estFx.received, estFx.currency)}</strong></span>
+                      </div>
                       <button type="submit" style={{ gridColumn: "1 / -1", padding: 8, borderRadius: 6, background: "#0ea5e9", color: "#fff", border: "none", fontWeight: 700, cursor: "pointer", fontSize: 12 }}>
                         Konversi Sekarang
                       </button>
@@ -991,9 +1003,8 @@ export default function App() {
               </div>
             </section>
 
-            {/* BAWAH: PORTOFOLIO (STOCKS / ORDERS / DIVIDENDS / WALLET / GROUPS) */}
+            {/* BAWAH: PORTOFOLIO */}
             <section style={{ flex: 1, display: "flex", flexDirection: "column", background: "#15181c", overflow: "hidden" }}>
-              {/* Sub-tab & Search */}
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "0 16px", borderBottom: "1px solid #262b33", background: "#181b20", flexShrink: 0 }}>
                 <div style={{ display: "flex", gap: 18 }}>
                   {[
@@ -1034,7 +1045,6 @@ export default function App() {
                 )}
               </div>
 
-              {/* Ringkasan Saldo Portfolio */}
               <div style={{ display: "grid", gridTemplateColumns: "repeat(5, 1fr)", gap: 8, padding: "8px 16px", background: "#181b20", borderBottom: "1px solid #262b33", textAlign: "center", flexShrink: 0 }}>
                 <div>
                   <div style={{ fontSize: 10, color: "#64748b" }}>Trading Balance ({activeCurrency})</div>
@@ -1060,7 +1070,6 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Tabel Bawah */}
               <div style={{ flex: 1, overflowY: "auto" }}>
                 {bottomTab === "stocks" && (
                   <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
