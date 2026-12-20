@@ -6,12 +6,16 @@ import {
   RefreshCw,
   PlusCircle,
   Coins,
-  BarChart3,
   ArrowLeftRight,
   Trash2,
-  Globe,
   Briefcase,
   FolderPlus,
+  LogOut,
+  Pencil,
+  Search,
+  Star,
+  Plus,
+  X,
 } from "lucide-react";
 import {
   ResponsiveContainer,
@@ -24,10 +28,19 @@ import {
   XAxis,
   YAxis,
   CartesianGrid,
+  LineChart,
+  Line,
 } from "recharts";
 
 const API_URL = "http://127.0.0.1:8000";
-const COLORS = ["#3b82f6", "#10b981", "#f59e0b", "#8b5cf6", "#ec4899", "#06b6d4"];
+const COLORS = ["#10b981", "#3b82f6", "#f59e0b", "#8b5cf6", "#ec4899", "#06b6d4"];
+
+const api = axios.create({ baseURL: API_URL });
+api.interceptors.request.use((config) => {
+  const token = localStorage.getItem("auth_token");
+  if (token) config.headers.Authorization = `Bearer ${token}`;
+  return config;
+});
 
 function formatMoney(amount, currency = "IDR") {
   return new Intl.NumberFormat(currency === "IDR" ? "id-ID" : "en-US", {
@@ -37,46 +50,42 @@ function formatMoney(amount, currency = "IDR") {
   }).format(amount || 0);
 }
 
+const DEFAULT_WATCHLIST = {
+  IDX: ["BBCA.JK", "BBRI.JK", "BMRI.JK", "SIDO.JK", "SMSM.JK", "BUMI.JK"],
+  US: ["QQQ", "NVDA", "JEPI", "JEPQ", "O"],
+};
+
 export default function App() {
-  // Navigasi utama: "IDX" | "US" | "PORTFOLIO"
-  const [activeTab, setActiveTab] = useState("IDX");
-  // Sub-filter di dalam menu Portofolio: "ALL" | "IDX" | "US" | nama grup custom
+  // --- AUTH ---
+  const [token, setToken] = useState(localStorage.getItem("auth_token") || "");
+  const [user, setUser] = useState(null);
+  const [authMode, setAuthMode] = useState("login");
+  const [authForm, setAuthForm] = useState({ username: "", email: "", password: "" });
+
+  // --- NAVIGASI TERMINAL ---
+  const [market, setMarket] = useState("IDX"); // "IDX" | "US"
+  const [leftTab, setLeftTab] = useState("portfolio"); // "portfolio" | "watchlist"
+  const [topTab, setTopTab] = useState("chart"); // "chart" | "corp" | "dividend" | "trade" | "wallet"
+  const [bottomTab, setBottomTab] = useState("stocks"); // "stocks" | "orders" | "dividends" | "wallet" | "groups"
   const [portfolioFilter, setPortfolioFilter] = useState("ALL");
   const [isPluangPlus, setIsPluangPlus] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
 
-  // Custom grouping saham (disimpan di localStorage agar awet saat refresh)
-  const [customGroups, setCustomGroups] = useState(() => {
+  // --- WATCHLIST (localStorage) ---
+  const [watchlist, setWatchlist] = useState(() => {
     try {
-      const saved = localStorage.getItem("portfolio_custom_groups");
-      return saved ? JSON.parse(saved) : ["Dividen Utama", "ETF / Passive", "Growth"];
+      const saved = localStorage.getItem("terminal_watchlist");
+      return saved ? JSON.parse(saved) : DEFAULT_WATCHLIST;
     } catch {
-      return ["Dividen Utama", "ETF / Passive", "Growth"];
+      return DEFAULT_WATCHLIST;
     }
   });
-  const [tickerGroupMap, setTickerGroupMap] = useState(() => {
-    try {
-      const saved = localStorage.getItem("portfolio_ticker_groups");
-      return saved ? JSON.parse(saved) : {};
-    } catch {
-      return {};
-    }
-  });
-  const [newGroupName, setNewGroupName] = useState("");
+  const [newWatchTicker, setNewWatchTicker] = useState("");
 
-  useEffect(() => {
-    localStorage.setItem("portfolio_custom_groups", JSON.stringify(customGroups));
-  }, [customGroups]);
-
-  useEffect(() => {
-    localStorage.setItem("portfolio_ticker_groups", JSON.stringify(tickerGroupMap));
-  }, [tickerGroupMap]);
-
+  // --- DATA API ---
   const [holdings, setHoldings] = useState([]);
-  const [divSummary, setDivSummary] = useState({
-    total_net_idr: 0,
-    total_net_usd: 0,
-    breakdown_by_ticker: {},
-  });
+  const [divSummary, setDivSummary] = useState({ total_net_idr: 0, total_net_usd: 0, breakdown_by_ticker: {} });
+  const [divAnalytics, setDivAnalytics] = useState({ monthly: [] });
   const [balances, setBalances] = useState({
     stockbit_idr_balance: 0,
     pluang_idr_balance: 0,
@@ -89,9 +98,20 @@ export default function App() {
   const [transactions, setTransactions] = useState([]);
   const [dividends, setDividends] = useState([]);
   const [walletTxs, setWalletTxs] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [groups, setGroups] = useState([]);
+  const [assignments, setAssignments] = useState({});
+  const [loading, setLoading] = useState(false);
 
+  // --- SELECTED STOCK & CHART ---
+  const [selectedTicker, setSelectedTicker] = useState("BBCA.JK");
+  const [stockPeriod, setStockPeriod] = useState("6mo");
+  const [stockDetail, setStockDetail] = useState(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+
+  // --- FORMS ---
   const today = new Date().toISOString().split("T")[0];
+  const [newGroupName, setNewGroupName] = useState("");
+  const [newGroupTarget, setNewGroupTarget] = useState(0);
 
   const [txForm, setTxForm] = useState({
     broker_id: "",
@@ -101,7 +121,6 @@ export default function App() {
     price: 9000,
     tx_date: today,
   });
-
   const [divForm, setDivForm] = useState({
     broker_id: "",
     ticker: "BBCA.JK",
@@ -109,7 +128,6 @@ export default function App() {
     tax_amount: 0,
     pay_date: today,
   });
-
   const [walletForm, setWalletForm] = useState({
     broker_id: "",
     platform: "STOCKBIT",
@@ -121,7 +139,6 @@ export default function App() {
     note: "",
     tx_date: today,
   });
-
   const [fxForm, setFxForm] = useState({
     broker_id: "",
     direction: "IDR_TO_USD",
@@ -130,111 +147,218 @@ export default function App() {
     conv_date: today,
   });
 
-  const switchTab = (tab) => {
-    setActiveTab(tab);
-    if (tab === "IDX" || tab === "US") {
-      const defaultTicker = tab === "IDX" ? "BBCA.JK" : "JEPI";
-      setTxForm((prev) => ({
-        ...prev,
-        ticker: defaultTicker,
-        shares: tab === "IDX" ? 100 : 1,
-        price: tab === "IDX" ? 9000 : 55,
-      }));
-      setDivForm((prev) => ({ ...prev, ticker: defaultTicker }));
+  // --- AUTH ---
+  const handleAuthSubmit = async (e) => {
+    e.preventDefault();
+    try {
+      const endpoint = authMode === "login" ? "/auth/login" : "/auth/register";
+      const payload =
+        authMode === "login"
+          ? { username: authForm.username, password: authForm.password }
+          : authForm;
+      const res = await axios.post(`${API_URL}${endpoint}`, payload);
+      localStorage.setItem("auth_token", res.data.access_token);
+      setToken(res.data.access_token);
+      setUser(res.data.user);
+      setAuthForm({ username: "", email: "", password: "" });
+    } catch (err) {
+      alert(err.response?.data?.detail || "Autentikasi gagal");
     }
   };
 
+  const handleLogout = () => {
+    localStorage.removeItem("auth_token");
+    setToken("");
+    setUser(null);
+    setHoldings([]);
+    setTransactions([]);
+    setDividends([]);
+    setWalletTxs([]);
+    setGroups([]);
+  };
+
+  // --- LOAD DATA ---
   const loadData = async (plusFlag = isPluangPlus) => {
+    if (!token) return;
     setLoading(true);
     try {
-      const [portRes, divRes, brokerRes, balRes, fxRes, txRes, divListRes, wtxRes] =
+      const [meRes, portRes, divRes, analyticsRes, brokerRes, balRes, fxRes, txRes, divListRes, wtxRes, grpRes, assignRes] =
         await Promise.all([
-          axios.get(`${API_URL}/portfolio/summary?is_pluang_plus=${plusFlag}`),
-          axios.get(`${API_URL}/dividends/summary`),
-          axios.get(`${API_URL}/brokers`),
-          axios.get(`${API_URL}/wallet/balances?is_pluang_plus=${plusFlag}`),
-          axios.get(`${API_URL}/fx/live`),
-          axios.get(`${API_URL}/transactions`),
-          axios.get(`${API_URL}/dividends`),
-          axios.get(`${API_URL}/wallet/transactions`),
+          api.get("/auth/me"),
+          api.get(`/portfolio/summary?is_pluang_plus=${plusFlag}`),
+          api.get("/dividends/summary"),
+          api.get("/dividends/analytics"),
+          api.get("/brokers"),
+          api.get(`/wallet/balances?is_pluang_plus=${plusFlag}`),
+          api.get("/fx/live"),
+          api.get("/transactions"),
+          api.get("/dividends"),
+          api.get("/wallet/transactions"),
+          api.get("/groups"),
+          api.get("/groups/assignments"),
         ]);
 
-      setHoldings(portRes.data.holdings || []);
-      setDivSummary(
-        divRes.data || { total_net_idr: 0, total_net_usd: 0, breakdown_by_ticker: {} }
-      );
+      setUser(meRes.data);
+      const h = portRes.data.holdings || [];
+      setHoldings(h);
+      setDivSummary(divRes.data || { total_net_idr: 0, total_net_usd: 0, breakdown_by_ticker: {} });
+      setDivAnalytics(analyticsRes.data || { monthly: [] });
       setBrokers(brokerRes.data || []);
       setBalances(balRes.data || balances);
       const rate = fxRes.data?.rate || 18419;
       setLiveFx(rate);
-      setFxForm((prev) => ({ ...prev, mid_market_rate: rate }));
+      setFxForm((p) => ({ ...p, mid_market_rate: rate }));
       setTransactions(txRes.data || []);
       setDividends(divListRes.data || []);
       setWalletTxs(wtxRes.data || []);
+      setGroups(grpRes.data || []);
+      setAssignments(assignRes.data || {});
 
       if (brokerRes.data.length > 0) {
         const firstId = brokerRes.data[0].id;
-        const pluang = brokerRes.data.find((b) =>
-          b.name.toUpperCase().includes("PLUANG")
-        );
+        const pluang = brokerRes.data.find((b) => b.name.toUpperCase().includes("PLUANG"));
         const pluangId = pluang ? pluang.id : firstId;
-
         setTxForm((p) => (p.broker_id ? p : { ...p, broker_id: firstId }));
         setDivForm((p) => (p.broker_id ? p : { ...p, broker_id: firstId }));
         setWalletForm((p) => (p.broker_id ? p : { ...p, broker_id: firstId }));
         setFxForm((p) => (p.broker_id ? p : { ...p, broker_id: pluangId }));
       }
     } catch (err) {
-      console.error("Gagal memuat data:", err);
+      if (err.response?.status === 401) handleLogout();
+      else console.error("Gagal memuat data:", err);
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
-    loadData(isPluangPlus);
-  }, [isPluangPlus]);
+    if (token) loadData(isPluangPlus);
+  }, [token, isPluangPlus]);
 
+  // --- LOAD STOCK DETAIL ---
+  const loadStockDetail = async (ticker, period = stockPeriod) => {
+    if (!token || !ticker) return;
+    setSelectedTicker(ticker);
+    setStockPeriod(period);
+    setDetailLoading(true);
+    try {
+      const res = await api.get(`/stocks/${ticker}/detail?period=${period}`);
+      setStockDetail(res.data);
+    } catch (err) {
+      console.error("Gagal memuat chart:", err);
+      setStockDetail(null);
+    } finally {
+      setDetailLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (token && selectedTicker) loadStockDetail(selectedTicker, stockPeriod);
+  }, [token]);
+
+  // --- SWITCH MARKET ---
+  const handleSwitchMarket = (m) => {
+    setMarket(m);
+    const firstHolding = holdings.find((h) => h.market === m);
+    const nextTicker = firstHolding?.ticker || watchlist[m][0] || (m === "IDX" ? "BBCA.JK" : "QQQ");
+    setTxForm((p) => ({ ...p, ticker: nextTicker, shares: m === "IDX" ? 100 : 1 }));
+    setDivForm((p) => ({ ...p, ticker: nextTicker }));
+    loadStockDetail(nextTicker, stockPeriod);
+  };
+
+  const selectStock = (ticker) => {
+    setTxForm((p) => ({ ...p, ticker }));
+    setDivForm((p) => ({ ...p, ticker }));
+    loadStockDetail(ticker, stockPeriod);
+    if (topTab !== "chart" && topTab !== "corp" && topTab !== "dividend") {
+      setTopTab("chart");
+    }
+  };
+
+  // --- WATCHLIST HANDLERS ---
+  const handleAddWatchlist = (e) => {
+    e.preventDefault();
+    const cleaned = newWatchTicker.trim().toUpperCase();
+    if (!cleaned) return;
+    if (watchlist[market].includes(cleaned)) return setNewWatchTicker("");
+    const updated = { ...watchlist, [market]: [...watchlist[market], cleaned] };
+    setWatchlist(updated);
+    localStorage.setItem("terminal_watchlist", JSON.stringify(updated));
+    setNewWatchTicker("");
+  };
+
+  const handleRemoveWatchlist = (ticker, e) => {
+    e.stopPropagation();
+    const updated = { ...watchlist, [market]: watchlist[market].filter((t) => t !== ticker) };
+    setWatchlist(updated);
+    localStorage.setItem("terminal_watchlist", JSON.stringify(updated));
+  };
+
+  // --- CRUD HANDLERS ---
   const handleSubmitTx = async (e) => {
     e.preventDefault();
-    const targetMarket = activeTab === "US" ? "US" : "IDX";
     try {
-      await axios.post(`${API_URL}/transactions`, {
+      await api.post("/transactions", {
         ...txForm,
-        market: targetMarket,
+        market,
         broker_id: Number(txForm.broker_id),
         shares: Number(txForm.shares),
         price: Number(txForm.price),
       });
       await loadData();
-      alert(`Transaksi ${targetMarket} berhasil disimpan!`);
+      alert(`Transaksi ${market} berhasil disimpan!`);
     } catch (err) {
-      alert(err.response?.data?.detail || "Gagal menambah transaksi");
+      alert(err.response?.data?.detail || "Gagal menyimpan transaksi");
+    }
+  };
+
+  const handleEditTx = async (t) => {
+    const newShares = prompt(`Ubah jumlah lembar untuk ${t.ticker}:`, t.shares);
+    if (newShares === null) return;
+    const newPrice = prompt(`Ubah harga per lembar untuk ${t.ticker}:`, t.price);
+    if (newPrice === null) return;
+    try {
+      await api.put(`/transactions/${t.id}`, { shares: Number(newShares), price: Number(newPrice) });
+      await loadData();
+    } catch (err) {
+      alert(err.response?.data?.detail || "Gagal mengedit transaksi");
     }
   };
 
   const handleSubmitDiv = async (e) => {
     e.preventDefault();
-    const targetMarket = activeTab === "US" ? "US" : "IDX";
     try {
-      await axios.post(`${API_URL}/dividends`, {
+      await api.post("/dividends", {
         ...divForm,
-        market: targetMarket,
+        market,
         broker_id: Number(divForm.broker_id),
         gross_amount: Number(divForm.gross_amount),
         tax_amount: Number(divForm.tax_amount),
       });
       await loadData();
-      alert(`Dividen ${targetMarket} berhasil dicatat!`);
+      alert(`Dividen ${market} berhasil dicatat!`);
     } catch (err) {
       alert(err.response?.data?.detail || "Gagal mencatat dividen");
+    }
+  };
+
+  const handleEditDiv = async (d) => {
+    const newGross = prompt(`Ubah nominal kotor dividen ${d.ticker}:`, d.gross_amount);
+    if (newGross === null) return;
+    const newTax = prompt(`Ubah pajak dividen ${d.ticker}:`, d.tax_amount);
+    if (newTax === null) return;
+    try {
+      await api.put(`/dividends/${d.id}`, { gross_amount: Number(newGross), tax_amount: Number(newTax) });
+      await loadData();
+    } catch (err) {
+      alert(err.response?.data?.detail || "Gagal mengedit dividen");
     }
   };
 
   const handleSubmitWallet = async (e) => {
     e.preventDefault();
     try {
-      await axios.post(`${API_URL}/wallet/transactions`, {
+      await api.post("/wallet/transactions", {
         ...walletForm,
         broker_id: Number(walletForm.broker_id),
         gross_amount: Number(walletForm.gross_amount),
@@ -250,7 +374,7 @@ export default function App() {
   const handleSubmitFx = async (e) => {
     e.preventDefault();
     try {
-      await axios.post(`${API_URL}/wallet/convert`, {
+      await api.post("/wallet/convert", {
         ...fxForm,
         broker_id: Number(fxForm.broker_id),
         amount: Number(fxForm.amount),
@@ -266,901 +390,867 @@ export default function App() {
   const handleDelete = async (endpoint, id, label) => {
     if (!confirm(`Yakin ingin menghapus ${label} #${id}?`)) return;
     try {
-      await axios.delete(`${API_URL}/${endpoint}/${id}`);
+      await api.delete(`/${endpoint}/${id}`);
       await loadData();
     } catch (err) {
       alert(err.response?.data?.detail || "Gagal menghapus data");
     }
   };
 
-  // --- HELPER GRUP PORTOFOLIO ---
-  const handleAddGroup = (e) => {
-    if (e) e.preventDefault();
-    const trimmed = newGroupName.trim();
-    if (!trimmed) {
-      alert("Masukkan nama grup terlebih dahulu!");
-      return;
-    }
-    if (customGroups.some((g) => g.toLowerCase() === trimmed.toLowerCase())) {
-      alert(`Grup "${trimmed}" sudah ada.`);
-      return;
-    }
-    setCustomGroups((prev) => [...prev, trimmed]);
-    setPortfolioFilter(trimmed); // otomatis pindah ke grup yang baru dibuat
-    setNewGroupName("");
-  };
-
-  const handleDeleteGroup = (groupName, e) => {
-    e.stopPropagation(); // supaya tidak ikut memicu klik filter grup
-    if (!confirm(`Yakin ingin menghapus grup "${groupName}"?`)) return;
-
-    setCustomGroups((prev) => prev.filter((g) => g !== groupName));
-
-    // Bersihkan mapping saham yang sebelumnya ada di grup ini
-    setTickerGroupMap((prev) => {
-      const updated = { ...prev };
-      Object.keys(updated).forEach((ticker) => {
-        if (updated[ticker] === groupName) {
-          delete updated[ticker];
-        }
-      });
-      return updated;
-    });
-
-    // Kalau sedang memfilter grup yang dihapus, kembalikan ke Semua Saham
-    if (portfolioFilter === groupName) {
-      setPortfolioFilter("ALL");
+  const handleAddGroup = async (e) => {
+    e.preventDefault();
+    if (!newGroupName.trim()) return;
+    try {
+      const res = await api.post("/groups", { name: newGroupName.trim(), target_pct: Number(newGroupTarget) || 0 });
+      setGroups((prev) => [...prev, res.data]);
+      setPortfolioFilter(res.data.id);
+      setNewGroupName("");
+      setNewGroupTarget(0);
+    } catch (err) {
+      alert(err.response?.data?.detail || "Gagal membuat grup");
     }
   };
 
-  const handleAssignGroup = (ticker, groupName) => {
-    setTickerGroupMap((prev) => ({
-      ...prev,
-      [ticker]: groupName,
-    }));
+  const handleDeleteGroup = async (grp, e) => {
+    e.stopPropagation();
+    if (!confirm(`Yakin ingin menghapus grup "${grp.name}"?`)) return;
+    try {
+      await api.delete(`/groups/${grp.id}`);
+      if (portfolioFilter === grp.id) setPortfolioFilter("ALL");
+      await loadData();
+    } catch (err) {
+      alert(err.response?.data?.detail || "Gagal menghapus grup");
+    }
   };
 
-  // --- NET WORTH GABUNGAN ---
-  const idxPortfolioValue = holdings
-    .filter((h) => h.market === "IDX")
-    .reduce((s, h) => s + h.market_value, 0);
-  const usPortfolioValue = holdings
-    .filter((h) => h.market === "US")
-    .reduce((s, h) => s + h.market_value, 0);
-  const totalNetWorthIDR =
-    idxPortfolioValue +
-    balances.stockbit_idr_balance +
-    balances.pluang_idr_balance +
-    (usPortfolioValue + balances.pluang_usd_balance) * liveFx;
+  const handleAssignGroup = async (ticker, groupIdVal) => {
+    const groupId = groupIdVal ? Number(groupIdVal) : null;
+    try {
+      await api.post("/groups/assign", { ticker, group_id: groupId });
+      setAssignments((prev) => ({ ...prev, [ticker]: groupId }));
+    } catch (err) {
+      alert(err.response?.data?.detail || "Gagal memindahkan grup");
+    }
+  };
 
-  // --- FILTER UNTUK TAB IDX / US ---
-  const activeCurrency = activeTab === "US" ? "USD" : "IDR";
-  const filteredHoldings = holdings.filter((h) => h.market === activeTab);
-  const filteredTransactions = transactions.filter((t) => t.market === activeTab);
-  const filteredDividends = dividends.filter((d) => d.market === activeTab);
+  // --- LOGIN VIEW ---
+  const inputStyle = {
+    padding: "8px 10px",
+    borderRadius: 6,
+    background: "#0f1215",
+    color: "#e2e8f0",
+    border: "1px solid #2a3038",
+    width: "100%",
+    fontSize: 12,
+    boxSizing: "border-box",
+  };
 
-  const totalMarketValue = filteredHoldings.reduce((s, h) => s + h.market_value, 0);
-  const totalCostBasis = filteredHoldings.reduce((s, h) => s + h.total_cost, 0);
+  if (!token) {
+    return (
+      <div style={{ minHeight: "100vh", background: "#121417", color: "#e2e8f0", display: "flex", alignItems: "center", justifyContent: "center", fontFamily: "system-ui, sans-serif" }}>
+        <div style={{ background: "#181b20", border: "1px solid #2a3038", borderRadius: 12, padding: 28, width: "100%", maxWidth: 380 }}>
+          <h1 style={{ margin: "0 0 6px", fontSize: 20, color: "#10b981" }}>StockTerminal</h1>
+          <p style={{ margin: "0 0 20px", fontSize: 12, color: "#94a3b8" }}>
+            {authMode === "login" ? "Masuk ke akun portofolio kamu" : "Daftar akun baru"}
+          </p>
+          <form onSubmit={handleAuthSubmit} style={{ display: "grid", gap: 12 }}>
+            <input placeholder="Username" value={authForm.username} onChange={(e) => setAuthForm({ ...authForm, username: e.target.value })} required style={inputStyle} />
+            {authMode === "register" && (
+              <input type="email" placeholder="Email" value={authForm.email} onChange={(e) => setAuthForm({ ...authForm, email: e.target.value })} required style={inputStyle} />
+            )}
+            <input type="password" placeholder="Password" value={authForm.password} onChange={(e) => setAuthForm({ ...authForm, password: e.target.value })} required style={inputStyle} />
+            <button type="submit" style={{ padding: 10, borderRadius: 6, background: "#10b981", color: "#052e16", border: "none", fontWeight: 700, cursor: "pointer" }}>
+              {authMode === "login" ? "Masuk" : "Daftar"}
+            </button>
+          </form>
+          <button
+            onClick={() => setAuthMode(authMode === "login" ? "register" : "login")}
+            style={{ marginTop: 14, width: "100%", background: "transparent", border: "none", color: "#38bdf8", cursor: "pointer", fontSize: 12 }}
+          >
+            {authMode === "login" ? "Belum punya akun? Daftar di sini" : "Sudah punya akun? Masuk di sini"}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  // --- COMPUTED ---
+  const activeCurrency = market === "US" ? "USD" : "IDR";
+  const marketHoldings = holdings.filter((h) => h.market === market);
+  const marketTransactions = transactions
+    .filter((t) => t.market === market)
+    .filter((t) => !searchQuery || t.ticker.toLowerCase().includes(searchQuery.toLowerCase()));
+  const marketDividends = dividends
+    .filter((d) => d.market === market)
+    .filter((d) => !searchQuery || d.ticker.toLowerCase().includes(searchQuery.toLowerCase()));
+
+  const totalMarketValue = marketHoldings.reduce((s, h) => s + h.market_value, 0);
+  const totalCostBasis = marketHoldings.reduce((s, h) => s + h.total_cost, 0);
   const totalUnrealizedPL = totalMarketValue - totalCostBasis;
-  const totalPLPct =
-    totalCostBasis > 0 ? (totalUnrealizedPL / totalCostBasis) * 100 : 0;
-  const totalNetDividend =
-    activeTab === "IDX" ? divSummary.total_net_idr : divSummary.total_net_usd;
+  const totalPLPct = totalCostBasis > 0 ? (totalUnrealizedPL / totalCostBasis) * 100 : 0;
+  const totalNetDividend = market === "IDX" ? divSummary.total_net_idr : divSummary.total_net_usd;
 
-  const allocationData = filteredHoldings.map((h) => ({
-    name: h.ticker,
-    value: Number(h.market_value.toFixed(2)),
+  const tradingBalance = market === "IDX" ? balances.stockbit_idr_balance : balances.pluang_usd_balance;
+  const totalEquity = tradingBalance + totalMarketValue;
+
+  const idxVal = holdings.filter((h) => h.market === "IDX").reduce((s, h) => s + h.market_value, 0);
+  const usVal = holdings.filter((h) => h.market === "US").reduce((s, h) => s + h.market_value, 0);
+  const totalStockValueIDR = idxVal + usVal * liveFx;
+
+  const dividendMonthlyData = (divAnalytics.monthly || []).map((m) => ({
+    month: m.month,
+    amount: market === "IDX" ? m.idx : m.usd,
   }));
-  const dividendChartData = Object.entries(divSummary.breakdown_by_ticker || {})
-    .filter(([t]) => (activeTab === "IDX" ? t.endsWith(".JK") : !t.endsWith(".JK")))
-    .map(([ticker, amount]) => ({ ticker, amount: Number(amount) }));
 
-  // --- FILTER UNTUK MENU PORTOFOLIO ---
-  const portfolioHoldings = holdings.filter((h) => {
+  const currentHolding = holdings.find((h) => h.ticker === selectedTicker);
+  const latestChartPrice = stockDetail?.chart?.length > 0 ? stockDetail.chart[stockDetail.chart.length - 1].close : currentHolding?.current_price || 0;
+
+  const portfolioFiltered = holdings.filter((h) => {
     if (portfolioFilter === "ALL") return true;
     if (portfolioFilter === "IDX") return h.market === "IDX";
     if (portfolioFilter === "US") return h.market === "US";
-    return tickerGroupMap[h.ticker] === portfolioFilter;
+    return assignments[h.ticker] === portfolioFilter;
   });
 
-  const portfolioPieData = portfolioHoldings.map((h) => ({
+  const pieData = portfolioFiltered.map((h) => ({
     name: h.ticker,
-    value: Number(
-      (h.market === "US" ? h.market_value * liveFx : h.market_value).toFixed(0)
-    ),
+    value: Number((h.market === "US" ? h.market_value * liveFx : h.market_value).toFixed(0)),
   }));
 
-  const inputStyle = {
-    padding: 10,
-    borderRadius: 8,
-    background: "#0f172a",
-    color: "#fff",
-    border: "1px solid #334155",
-    width: "100%",
-  };
-  const cardStyle = { background: "#1e293b", padding: 18, borderRadius: 12 };
-  const tabButtonStyle = (isActive) => ({
-    padding: "10px 20px",
-    borderRadius: 10,
-    border: isActive ? "1px solid #3b82f6" : "1px solid #334155",
-    background: isActive ? "#2563eb" : "#1e293b",
-    color: isActive ? "#ffffff" : "#94a3b8",
-    fontWeight: 600,
+  const railBtn = (active) => ({
+    background: "transparent",
+    border: "none",
+    color: active ? "#10b981" : "#64748b",
     cursor: "pointer",
     display: "flex",
+    flexDirection: "column",
     alignItems: "center",
-    gap: 8,
+    gap: 4,
+    fontSize: 10,
+    padding: "6px 2px",
   });
 
   return (
-    <div
-      style={{
-        maxWidth: 1160,
-        margin: "0 auto",
-        padding: 24,
-        fontFamily: "system-ui, sans-serif",
-        color: "#e2e8f0",
-        background: "#0f172a",
-        minHeight: "100vh",
-      }}
-    >
-      {/* HEADER */}
-      <header
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          flexWrap: "wrap",
-          gap: 16,
-          marginBottom: 20,
-        }}
-      >
-        <div>
-          <h1 style={{ margin: 0, fontSize: 24 }}>Dividend & Portfolio Aggregator</h1>
-          <p style={{ margin: "4px 0 0", color: "#94a3b8", fontSize: 13 }}>
-            Kurs Live:{" "}
-            <strong style={{ color: "#38bdf8" }}>
-              1 USD = {formatMoney(liveFx, "IDR")}
-            </strong>{" "}
-            • Avg FX Beli:{" "}
-            <strong>
-              {balances.avg_fx_rate > 0
-                ? formatMoney(balances.avg_fx_rate, "IDR")
-                : "-"}
-            </strong>
-          </p>
-        </div>
-        <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-          <label
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 8,
-              background: "#1e293b",
-              padding: "8px 14px",
-              borderRadius: 8,
-              cursor: "pointer",
-              fontSize: 13,
-            }}
-          >
-            <input
-              type="checkbox"
-              checked={isPluangPlus}
-              onChange={(e) => setIsPluangPlus(e.target.checked)}
-            />
-            Pluang Plus (Fee 0.20%)
-          </label>
-          <button
-            onClick={() => loadData(isPluangPlus)}
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 8,
-              padding: "10px 16px",
-              background: "#2563eb",
-              color: "#fff",
-              border: "none",
-              borderRadius: 8,
-              cursor: "pointer",
-            }}
-          >
-            <RefreshCw size={16} /> Refresh
+    <div style={{ display: "flex", height: "100vh", width: "100vw", overflow: "hidden", background: "#121417", color: "#e2e8f0", fontFamily: "system-ui, sans-serif" }}>
+      {/* 1. FAR-LEFT ICON RAIL */}
+      <aside style={{ width: 62, background: "#181b20", borderRight: "1px solid #262b33", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "space-between", padding: "12px 0", flexShrink: 0 }}>
+        <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 14 }}>
+          <div style={{ width: 34, height: 34, borderRadius: 8, background: "rgba(16,185,129,0.18)", color: "#10b981", display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 800, fontSize: 14 }}>
+            ST
+          </div>
+          <button onClick={() => setLeftTab("watchlist")} style={railBtn(leftTab === "watchlist")}>
+            <Star size={18} /> Watchlist
+          </button>
+          <button onClick={() => setLeftTab("portfolio")} style={railBtn(leftTab === "portfolio")}>
+            <Briefcase size={18} /> Portfolio
+          </button>
+          <button onClick={() => setTopTab("trade")} style={railBtn(topTab === "trade")}>
+            <PlusCircle size={18} /> Order
+          </button>
+          <button onClick={() => setTopTab("wallet")} style={railBtn(topTab === "wallet")}>
+            <Wallet size={18} /> Wallet
+          </button>
+          <button onClick={() => setBottomTab("groups")} style={railBtn(bottomTab === "groups")}>
+            <FolderPlus size={18} /> Groups
           </button>
         </div>
-      </header>
+        <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 12 }}>
+          <button onClick={() => loadData(isPluangPlus)} title="Refresh" style={railBtn(false)}>
+            <RefreshCw size={16} /> Sync
+          </button>
+          <button onClick={handleLogout} title="Logout" style={{ ...railBtn(false), color: "#f87171" }}>
+            <LogOut size={16} /> Exit
+          </button>
+        </div>
+      </aside>
 
-      {/* TOTAL NET WORTH + 3 WALLET */}
-      <div
-        style={{
-          display: "grid",
-          gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
-          gap: 14,
-          marginBottom: 24,
-        }}
-      >
-        <div style={{ ...cardStyle, border: "1px solid #3b82f6" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, color: "#93c5fd", fontSize: 13 }}>
-            <Globe size={16} /> Total Net Worth (Gabungan)
+      {/* MAIN CONTAINER */}
+      <div style={{ flex: 1, display: "flex", flexDirection: "column", overflow: "hidden" }}>
+        {/* 2. TOP HEADER BAR */}
+        <header style={{ height: 46, background: "#181b20", borderBottom: "1px solid #262b33", padding: "0 16px", display: "flex", alignItems: "center", justifyContent: "space-between", flexShrink: 0 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <span style={{ fontWeight: 800, fontSize: 15, color: "#fff" }}>{selectedTicker}</span>
+            <span style={{ fontSize: 12, color: "#94a3b8" }}>{stockDetail?.name || "Loading..."}</span>
+            <span style={{ fontSize: 10, padding: "2px 7px", borderRadius: 4, background: "rgba(16,185,129,0.15)", color: "#10b981", border: "1px solid rgba(16,185,129,0.3)", fontWeight: 600 }}>
+              {market === "IDX" ? "IDX • Stockbit" : "US • Pluang"}
+            </span>
+            {stockDetail?.sector && (
+              <span style={{ fontSize: 10, padding: "2px 7px", borderRadius: 4, background: "#232830", color: "#94a3b8" }}>
+                {stockDetail.sector}
+              </span>
+            )}
           </div>
-          <div style={{ fontSize: 22, fontWeight: 700, marginTop: 8 }}>
-            {formatMoney(totalNetWorthIDR, "IDR")}
+          <div style={{ display: "flex", alignItems: "center", gap: 14, fontSize: 11, color: "#94a3b8" }}>
+            <span>Kurs: <strong style={{ color: "#38bdf8" }}>{formatMoney(liveFx, "IDR")}</strong></span>
+            <span>Pluang IDR: <strong style={{ color: "#e2e8f0" }}>{formatMoney(balances.pluang_idr_balance, "IDR")}</strong></span>
+            <label style={{ display: "flex", alignItems: "center", gap: 5, cursor: "pointer", color: "#e2e8f0" }}>
+              <input type="checkbox" checked={isPluangPlus} onChange={(e) => setIsPluangPlus(e.target.checked)} />
+              Plus
+            </label>
+            <span style={{ color: "#cbd5e1" }}>{user?.username}</span>
           </div>
-        </div>
-        <div style={cardStyle}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, color: "#94a3b8", fontSize: 13 }}>
-            <Wallet size={16} /> Wallet Stockbit (IDR)
-          </div>
-          <div style={{ fontSize: 20, fontWeight: 700, marginTop: 8 }}>
-            {formatMoney(balances.stockbit_idr_balance, "IDR")}
-          </div>
-        </div>
-        <div style={cardStyle}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, color: "#94a3b8", fontSize: 13 }}>
-            <Wallet size={16} /> Wallet Pluang (IDR Transit)
-          </div>
-          <div style={{ fontSize: 20, fontWeight: 700, marginTop: 8 }}>
-            {formatMoney(balances.pluang_idr_balance, "IDR")}
-          </div>
-        </div>
-        <div style={cardStyle}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, color: "#94a3b8", fontSize: 13 }}>
-            <Wallet size={16} /> Wallet Pluang (USD)
-          </div>
-          <div style={{ fontSize: 20, fontWeight: 700, marginTop: 8, color: "#38bdf8" }}>
-            {formatMoney(balances.pluang_usd_balance, "USD")}
-          </div>
-        </div>
-      </div>
+        </header>
 
-      {/* MENU UTAMA: IDX | US | PORTOFOLIO */}
-      <div style={{ display: "flex", gap: 12, marginBottom: 24, flexWrap: "wrap" }}>
-        <button onClick={() => switchTab("IDX")} style={tabButtonStyle(activeTab === "IDX")}>
-          Indonesia (IDX)
-        </button>
-        <button onClick={() => switchTab("US")} style={tabButtonStyle(activeTab === "US")}>
-          Amerika Serikat (US)
-        </button>
-        <button
-          onClick={() => switchTab("PORTFOLIO")}
-          style={tabButtonStyle(activeTab === "PORTFOLIO")}
-        >
-          <Briefcase size={16} /> Portofolio
-        </button>
-      </div>
+        {/* WORKSPACE SPLIT */}
+        <div style={{ flex: 1, display: "flex", overflow: "hidden" }}>
+          {/* 3. LEFT PANEL: SAHAM ID / US + PORTFOLIO / WATCHLIST */}
+          <aside style={{ width: 290, background: "#15181c", borderRight: "1px solid #262b33", display: "flex", flexDirection: "column", flexShrink: 0 }}>
+            {/* Switch Market: Saham ID & Saham US */}
+            <div style={{ padding: 10, borderBottom: "1px solid #262b33" }}>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", background: "#0f1215", padding: 3, borderRadius: 7, gap: 3 }}>
+                <button
+                  onClick={() => handleSwitchMarket("IDX")}
+                  style={{
+                    padding: "6px 0",
+                    borderRadius: 5,
+                    border: "none",
+                    fontSize: 12,
+                    fontWeight: 700,
+                    cursor: "pointer",
+                    background: market === "IDX" ? "#10b981" : "transparent",
+                    color: market === "IDX" ? "#052e16" : "#94a3b8",
+                  }}
+                >
+                  Saham ID
+                </button>
+                <button
+                  onClick={() => handleSwitchMarket("US")}
+                  style={{
+                    padding: "6px 0",
+                    borderRadius: 5,
+                    border: "none",
+                    fontSize: 12,
+                    fontWeight: 700,
+                    cursor: "pointer",
+                    background: market === "US" ? "#3b82f6" : "transparent",
+                    color: market === "US" ? "#fff" : "#94a3b8",
+                  }}
+                >
+                  Saham US
+                </button>
+              </div>
 
-      {/* ================= TAMPILAN MENU PORTOFOLIO ================= */}
-      {activeTab === "PORTFOLIO" ? (
-        <div>
-          {/* Filter Sub-Portofolio & Tambah Grup */}
-          <section style={{ ...cardStyle, marginBottom: 24 }}>
-            <div
-              style={{
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-                flexWrap: "wrap",
-                gap: 12,
-                marginBottom: 16,
-              }}
-            >
-              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                {["ALL", "IDX", "US", ...customGroups].map((item) => {
-                  const isCustomGroup = !["ALL", "IDX", "US"].includes(item);
-                  const isActive = portfolioFilter === item;
+              {/* Switch Portfolio / Watchlist */}
+              <div style={{ display: "flex", gap: 6, marginTop: 10 }}>
+                <button
+                  onClick={() => setLeftTab("watchlist")}
+                  style={{
+                    flex: 1,
+                    padding: "5px 8px",
+                    borderRadius: 16,
+                    fontSize: 11,
+                    fontWeight: 600,
+                    cursor: "pointer",
+                    border: leftTab === "watchlist" ? "1px solid #10b981" : "1px solid #2a3038",
+                    background: leftTab === "watchlist" ? "rgba(16,185,129,0.12)" : "transparent",
+                    color: leftTab === "watchlist" ? "#10b981" : "#94a3b8",
+                  }}
+                >
+                  Watchlist ({watchlist[market].length})
+                </button>
+                <button
+                  onClick={() => setLeftTab("portfolio")}
+                  style={{
+                    flex: 1,
+                    padding: "5px 8px",
+                    borderRadius: 16,
+                    fontSize: 11,
+                    fontWeight: 600,
+                    cursor: "pointer",
+                    border: leftTab === "portfolio" ? "1px solid #10b981" : "1px solid #2a3038",
+                    background: leftTab === "portfolio" ? "rgba(16,185,129,0.12)" : "transparent",
+                    color: leftTab === "portfolio" ? "#10b981" : "#94a3b8",
+                  }}
+                >
+                  Portfolio ({marketHoldings.length})
+                </button>
+              </div>
+
+              {/* Add Watchlist Form */}
+              {leftTab === "watchlist" && (
+                <form onSubmit={handleAddWatchlist} style={{ display: "flex", gap: 6, marginTop: 8 }}>
+                  <input
+                    placeholder={market === "IDX" ? "Tambah (cth: TLKM.JK)" : "Tambah (cth: AMDY)"}
+                    value={newWatchTicker}
+                    onChange={(e) => setNewWatchTicker(e.target.value)}
+                    style={{ ...inputStyle, padding: "5px 8px" }}
+                  />
+                  <button type="submit" style={{ background: "#10b981", border: "none", borderRadius: 6, color: "#052e16", padding: "0 10px", cursor: "pointer", fontWeight: 700 }}>
+                    <Plus size={14} />
+                  </button>
+                </form>
+              )}
+            </div>
+
+            {/* List Saham */}
+            <div style={{ flex: 1, overflowY: "auto" }}>
+              {leftTab === "portfolio" ? (
+                marketHoldings.length === 0 ? (
+                  <p style={{ padding: 16, fontSize: 12, color: "#64748b" }}>Belum ada kepemilikan saham {market}.</p>
+                ) : (
+                  marketHoldings.map((h) => {
+                    const isUp = h.unrealized_pl >= 0;
+                    const active = selectedTicker === h.ticker;
+                    return (
+                      <div
+                        key={h.ticker}
+                        onClick={() => selectStock(h.ticker)}
+                        style={{
+                          padding: "10px 14px",
+                          borderBottom: "1px solid #1e232a",
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                          cursor: "pointer",
+                          background: active ? "#1f242c" : "transparent",
+                        }}
+                      >
+                        <div>
+                          <div style={{ fontWeight: 700, fontSize: 13, color: "#fff" }}>{h.ticker}</div>
+                          <div style={{ fontSize: 10, color: "#64748b" }}>{h.shares} lbr • Avg {formatMoney(h.avg_price, h.currency)}</div>
+                        </div>
+                        <div style={{ textAlign: "right" }}>
+                          <div style={{ fontWeight: 600, fontSize: 13, color: "#fff" }}>{formatMoney(h.current_price, h.currency)}</div>
+                          <div style={{ fontSize: 10, color: isUp ? "#10b981" : "#f43f5e" }}>
+                            {isUp ? "+" : ""}{h.unrealized_pl_pct}%
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })
+                )
+              ) : (
+                watchlist[market].map((t) => {
+                  const h = holdings.find((item) => item.ticker === t);
+                  const active = selectedTicker === t;
                   return (
                     <div
-                      key={item}
-                      onClick={() => setPortfolioFilter(item)}
+                      key={t}
+                      onClick={() => selectStock(t)}
                       style={{
+                        padding: "10px 14px",
+                        borderBottom: "1px solid #1e232a",
                         display: "flex",
+                        justifyContent: "space-between",
                         alignItems: "center",
-                        gap: 8,
-                        padding: "6px 14px",
-                        borderRadius: 20,
-                        border: isActive
-                          ? "1px solid #38bdf8"
-                          : "1px solid #334155",
-                        background: isActive ? "#0284c7" : "#0f172a",
-                        color: "#fff",
-                        fontSize: 13,
+                        cursor: "pointer",
+                        background: active ? "#1f242c" : "transparent",
+                      }}
+                    >
+                      <div>
+                        <div style={{ fontWeight: 700, fontSize: 13, color: "#fff" }}>{t}</div>
+                        <div style={{ fontSize: 10, color: "#64748b" }}>{h ? "Dimiliki" : "Pantauan"}</div>
+                      </div>
+                      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                        {h && (
+                          <div style={{ textAlign: "right" }}>
+                            <div style={{ fontWeight: 600, fontSize: 12, color: "#fff" }}>{formatMoney(h.current_price, h.currency)}</div>
+                            <div style={{ fontSize: 10, color: h.unrealized_pl >= 0 ? "#10b981" : "#f43f5e" }}>
+                              {h.unrealized_pl >= 0 ? "+" : ""}{h.unrealized_pl_pct}%
+                            </div>
+                          </div>
+                        )}
+                        <button
+                          onClick={(e) => handleRemoveWatchlist(t, e)}
+                          style={{ background: "transparent", border: "none", color: "#64748b", cursor: "pointer", padding: 2 }}
+                        >
+                          <X size={13} />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </aside>
+
+          {/* 4. RIGHT WORKSPACE */}
+          <main style={{ flex: 1, display: "flex", flexDirection: "column", overflow: "hidden" }}>
+            {/* ATAS: GRAFIK / CORP ACTION / DIVIDEN / FORM INPUT */}
+            <section style={{ flex: 1.15, display: "flex", flexDirection: "column", borderBottom: "2px solid #262b33", overflow: "hidden", background: "#121417" }}>
+              {/* Tab Atas */}
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", borderBottom: "1px solid #262b33", padding: "0 16px", background: "#16191e", flexShrink: 0 }}>
+                <div style={{ display: "flex", gap: 18 }}>
+                  {[
+                    ["chart", "Overview & Chart"],
+                    ["corp", "Corp. Action"],
+                    ["dividend", "Analitik Dividen"],
+                    ["trade", "Input Transaksi / Dividen"],
+                    ["wallet", "Wallet & FX"],
+                  ].map(([key, label]) => (
+                    <button
+                      key={key}
+                      onClick={() => setTopTab(key)}
+                      style={{
+                        background: "transparent",
+                        border: "none",
+                        borderBottom: topTab === key ? "2px solid #10b981" : "2px solid transparent",
+                        color: topTab === key ? "#10b981" : "#94a3b8",
+                        fontSize: 12,
+                        fontWeight: 600,
+                        padding: "9px 0",
                         cursor: "pointer",
                       }}
                     >
-                      <span>
-                        {item === "ALL"
-                          ? "Semua Saham"
-                          : item === "IDX"
-                          ? "Portofolio IDR"
-                          : item === "US"
-                          ? "Portofolio USD"
-                          : item}
-                      </span>
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                {topTab === "chart" && (
+                  <div style={{ display: "flex", gap: 4 }}>
+                    {["1mo", "3mo", "6mo", "1y", "5y"].map((p) => (
+                      <button
+                        key={p}
+                        onClick={() => loadStockDetail(selectedTicker, p)}
+                        style={{
+                          padding: "3px 8px",
+                          borderRadius: 4,
+                          fontSize: 11,
+                          border: "none",
+                          cursor: "pointer",
+                          background: stockPeriod === p ? "#2a3038" : "transparent",
+                          color: stockPeriod === p ? "#10b981" : "#94a3b8",
+                          fontWeight: 600,
+                        }}
+                      >
+                        {p.toUpperCase()}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
 
-                      {isCustomGroup && (
-                        <button
-                          type="button"
-                          onClick={(e) => handleDeleteGroup(item, e)}
-                          title={`Hapus grup ${item}`}
-                          style={{
-                            background: "transparent",
-                            border: "none",
-                            color: "#f87171",
-                            cursor: "pointer",
-                            fontSize: 15,
-                            fontWeight: 700,
-                            padding: 0,
-                            lineHeight: 1,
-                          }}
-                        >
-                          ×
-                        </button>
+              {/* Konten Panel Atas */}
+              <div style={{ flex: 1, padding: 14, overflowY: "auto" }}>
+                {topTab === "chart" && (
+                  <div style={{ height: "100%", display: "flex", flexDirection: "column" }}>
+                    <div style={{ display: "flex", alignItems: "baseline", gap: 14, marginBottom: 8 }}>
+                      <span style={{ fontSize: 22, fontWeight: 800, color: "#fff" }}>
+                        {formatMoney(latestChartPrice, stockDetail?.currency || activeCurrency)}
+                      </span>
+                      {stockDetail && (
+                        <span style={{ fontSize: 11, color: "#94a3b8" }}>
+                          Div Yield: <strong style={{ color: "#10b981" }}>{stockDetail.dividend_yield_pct}%</strong> • P/E:{" "}
+                          <strong style={{ color: "#e2e8f0" }}>{stockDetail.trailing_pe ?? "-"}</strong>
+                        </span>
                       )}
                     </div>
-                  );
-                })}
-              </div>
+                    <div style={{ flex: 1, minHeight: 160 }}>
+                      {detailLoading ? (
+                        <div style={{ color: "#64748b", fontSize: 13 }}>Memuat grafik {selectedTicker}...</div>
+                      ) : stockDetail?.chart?.length > 0 ? (
+                        <ResponsiveContainer width="100%" height="100%">
+                          <LineChart data={stockDetail.chart}>
+                            <CartesianGrid strokeDasharray="3 3" stroke="#1e232a" />
+                            <XAxis dataKey="date" stroke="#64748b" tick={{ fontSize: 10 }} />
+                            <YAxis stroke="#64748b" domain={["auto", "auto"]} tick={{ fontSize: 10 }} orientation="right" />
+                            <Tooltip contentStyle={{ background: "#181b20", border: "1px solid #2a3038", borderRadius: 6, fontSize: 12 }} />
+                            <Line type="monotone" dataKey="close" stroke="#10b981" strokeWidth={2} dot={false} />
+                          </LineChart>
+                        </ResponsiveContainer>
+                      ) : (
+                        <div style={{ color: "#64748b", fontSize: 13 }}>Data grafik tidak tersedia untuk {selectedTicker}.</div>
+                      )}
+                    </div>
+                  </div>
+                )}
 
-              <form onSubmit={handleAddGroup} style={{ display: "flex", gap: 8 }}>
-                <input
-                  type="text"
-                  placeholder="Nama grup baru..."
-                  value={newGroupName}
-                  onChange={(e) => setNewGroupName(e.target.value)}
-                  style={{ ...inputStyle, width: 180, padding: "6px 10px" }}
-                />
-                <button
-                  type="submit"
-                  onClick={handleAddGroup}
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 6,
-                    padding: "6px 12px",
-                    borderRadius: 8,
-                    background: "#16a34a",
-                    color: "#fff",
-                    border: "none",
-                    cursor: "pointer",
-                    fontSize: 13,
-                  }}
-                >
-                  <FolderPlus size={15} /> Buat Grup
-                </button>
-              </form>
-            </div>
-
-            <div style={{ width: "100%", height: 240 }}>
-              {portfolioPieData.length === 0 ? (
-                <p style={{ color: "#94a3b8", fontSize: 14 }}>
-                  Tidak ada saham di filter / grup ini.
-                </p>
-              ) : (
-                <ResponsiveContainer>
-                  <PieChart>
-                    <Pie
-                      data={portfolioPieData}
-                      dataKey="value"
-                      nameKey="name"
-                      cx="50%"
-                      cy="50%"
-                      innerRadius={55}
-                      outerRadius={90}
-                      label
-                    >
-                      {portfolioPieData.map((entry, idx) => (
-                        <Cell
-                          key={entry.name}
-                          fill={COLORS[idx % COLORS.length]}
-                        />
-                      ))}
-                    </Pie>
-                    <Tooltip
-                      formatter={(val) => formatMoney(val, "IDR")}
-                      contentStyle={{
-                        background: "#0f172a",
-                        border: "1px solid #334155",
-                        borderRadius: 8,
-                      }}
-                    />
-                  </PieChart>
-                </ResponsiveContainer>
-              )}
-            </div>
-          </section>
-
-          {/* Tabel Semua Saham + Pengelompokan */}
-          <section style={{ ...cardStyle, overflowX: "auto" }}>
-            <h2 style={{ marginTop: 0, fontSize: 18 }}>
-              Daftar Saham —{" "}
-              {portfolioFilter === "ALL"
-                ? "Semua Market"
-                : portfolioFilter === "IDX"
-                ? "Khusus IDR (IDX)"
-                : portfolioFilter === "US"
-                ? "Khusus USD (US)"
-                : `Grup: ${portfolioFilter}`}
-            </h2>
-            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 14 }}>
-              <thead>
-                <tr style={{ borderBottom: "1px solid #334155", textAlign: "left", color: "#94a3b8" }}>
-                  <th style={{ padding: 8 }}>Ticker</th>
-                  <th style={{ padding: 8 }}>Market</th>
-                  <th style={{ padding: 8 }}>Lembar</th>
-                  <th style={{ padding: 8 }}>Nilai Pasar</th>
-                  <th style={{ padding: 8 }}>Estimasi (IDR)</th>
-                  <th style={{ padding: 8 }}>Floating P/L</th>
-                  <th style={{ padding: 8 }}>Grup Portofolio</th>
-                </tr>
-              </thead>
-              <tbody>
-                {portfolioHoldings.map((h) => {
-                  const estIdr =
-                    h.market === "US" ? h.market_value * liveFx : h.market_value;
-                  return (
-                    <tr key={h.ticker} style={{ borderBottom: "1px solid #334155" }}>
-                      <td style={{ padding: 10, fontWeight: 600 }}>{h.ticker}</td>
-                      <td style={{ padding: 10 }}>{h.market}</td>
-                      <td style={{ padding: 10 }}>{h.shares}</td>
-                      <td style={{ padding: 10 }}>
-                        {formatMoney(h.market_value, h.currency)}
-                      </td>
-                      <td style={{ padding: 10, color: "#93c5fd" }}>
-                        {formatMoney(estIdr, "IDR")}
-                      </td>
-                      <td
-                        style={{
-                          padding: 10,
-                          color: h.unrealized_pl >= 0 ? "#4ade80" : "#f87171",
-                          fontWeight: 600,
-                        }}
-                      >
-                        {formatMoney(h.unrealized_pl, h.currency)} ({h.unrealized_pl_pct}%)
-                      </td>
-                      <td style={{ padding: 10 }}>
-                        <select
-                          value={tickerGroupMap[h.ticker] || ""}
-                          onChange={(e) =>
-                            handleAssignGroup(h.ticker, e.target.value)
-                          }
-                          style={{ ...inputStyle, padding: "6px 8px", width: 150 }}
-                        >
-                          <option value="">-- Tanpa Grup --</option>
-                          {customGroups.map((g) => (
-                            <option key={g} value={g}>
-                              {g}
-                            </option>
-                          ))}
-                        </select>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </section>
-        </div>
-      ) : (
-        /* ================= TAMPILAN MARKET IDX ATAU US ================= */
-        <div>
-          {/* RINGKASAN MARKET AKTIF */}
-          <div
-            style={{
-              display: "grid",
-              gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
-              gap: 14,
-              marginBottom: 24,
-            }}
-          >
-            <div style={cardStyle}>
-              <div style={{ display: "flex", alignItems: "center", gap: 8, color: "#94a3b8", fontSize: 13 }}>
-                <Wallet size={16} /> Nilai Portofolio ({activeTab})
-              </div>
-              <div style={{ fontSize: 20, fontWeight: 700, marginTop: 8 }}>
-                {formatMoney(totalMarketValue, activeCurrency)}
-              </div>
-            </div>
-            <div style={cardStyle}>
-              <div style={{ display: "flex", alignItems: "center", gap: 8, color: "#94a3b8", fontSize: 13 }}>
-                <BarChart3 size={16} /> Total Modal ({activeTab})
-              </div>
-              <div style={{ fontSize: 20, fontWeight: 700, marginTop: 8 }}>
-                {formatMoney(totalCostBasis, activeCurrency)}
-              </div>
-            </div>
-            <div style={cardStyle}>
-              <div style={{ display: "flex", alignItems: "center", gap: 8, color: "#94a3b8", fontSize: 13 }}>
-                <TrendingUp size={16} /> Floating P/L ({activeTab})
-              </div>
-              <div
-                style={{
-                  fontSize: 19,
-                  fontWeight: 700,
-                  marginTop: 8,
-                  color: totalUnrealizedPL >= 0 ? "#4ade80" : "#f87171",
-                }}
-              >
-                {formatMoney(totalUnrealizedPL, activeCurrency)} ({totalPLPct.toFixed(2)}%)
-              </div>
-            </div>
-            <div style={cardStyle}>
-              <div style={{ display: "flex", alignItems: "center", gap: 8, color: "#94a3b8", fontSize: 13 }}>
-                <Coins size={16} /> Dividen Bersih ({activeTab})
-              </div>
-              <div style={{ fontSize: 20, fontWeight: 700, marginTop: 8, color: "#4ade80" }}>
-                {formatMoney(totalNetDividend, activeCurrency)}
-              </div>
-            </div>
-          </div>
-
-          {/* GRAFIK */}
-          <div
-            style={{
-              display: "grid",
-              gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))",
-              gap: 16,
-              marginBottom: 24,
-            }}
-          >
-            <section style={cardStyle}>
-              <h2 style={{ marginTop: 0, fontSize: 16 }}>
-                Alokasi Portofolio {activeTab}
-              </h2>
-              {allocationData.length === 0 ? (
-                <p style={{ color: "#94a3b8", fontSize: 14 }}>
-                  Belum ada saham {activeTab}.
-                </p>
-              ) : (
-                <div style={{ width: "100%", height: 220 }}>
-                  <ResponsiveContainer>
-                    <PieChart>
-                      <Pie
-                        data={allocationData}
-                        dataKey="value"
-                        nameKey="name"
-                        cx="50%"
-                        cy="50%"
-                        innerRadius={48}
-                        outerRadius={80}
-                        label
-                      >
-                        {allocationData.map((entry, idx) => (
-                          <Cell
-                            key={entry.name}
-                            fill={COLORS[idx % COLORS.length]}
-                          />
+                {topTab === "corp" && (
+                  stockDetail?.corporate_actions?.length > 0 ? (
+                    <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
+                      <thead>
+                        <tr style={{ borderBottom: "1px solid #262b33", textAlign: "left", color: "#64748b" }}>
+                          <th style={{ padding: 6 }}>Tanggal</th>
+                          <th style={{ padding: 6 }}>Jenis Aksi</th>
+                          <th style={{ padding: 6 }}>Nilai</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {stockDetail.corporate_actions.map((ca, idx) => (
+                          <tr key={idx} style={{ borderBottom: "1px solid #1e232a" }}>
+                            <td style={{ padding: 6 }}>{ca.date}</td>
+                            <td style={{ padding: 6, color: ca.type === "DIVIDEND" ? "#10b981" : "#facc15", fontWeight: 600 }}>
+                              {ca.type === "DIVIDEND" ? "Dividen" : "Stock Split"}
+                            </td>
+                            <td style={{ padding: 6 }}>{ca.type === "DIVIDEND" ? formatMoney(ca.value, stockDetail.currency) : `${ca.value}x`}</td>
+                          </tr>
                         ))}
-                      </Pie>
-                      <Tooltip
-                        contentStyle={{
-                          background: "#0f172a",
-                          border: "1px solid #334155",
-                          borderRadius: 8,
-                        }}
-                      />
-                    </PieChart>
-                  </ResponsiveContainer>
+                      </tbody>
+                    </table>
+                  ) : (
+                    <p style={{ color: "#64748b", fontSize: 12 }}>Tidak ada corporate action terbaru untuk {selectedTicker}.</p>
+                  )
+                )}
+
+                {topTab === "dividend" && (
+                  <div style={{ height: "100%", display: "flex", flexDirection: "column" }}>
+                    <div style={{ fontSize: 12, color: "#94a3b8", marginBottom: 8 }}>
+                      Total Dividen Bersih {market}: <strong style={{ color: "#10b981" }}>{formatMoney(totalNetDividend, activeCurrency)}</strong>
+                    </div>
+                    <div style={{ flex: 1, minHeight: 160 }}>
+                      <ResponsiveContainer width="100%" height="100%">
+                        <BarChart data={dividendMonthlyData}>
+                          <CartesianGrid strokeDasharray="3 3" stroke="#1e232a" />
+                          <XAxis dataKey="month" stroke="#64748b" tick={{ fontSize: 10 }} />
+                          <YAxis stroke="#64748b" tick={{ fontSize: 10 }} />
+                          <Tooltip contentStyle={{ background: "#181b20", border: "1px solid #2a3038", borderRadius: 6, fontSize: 12 }} />
+                          <Bar dataKey="amount" fill="#10b981" radius={[4, 4, 0, 0]} />
+                        </BarChart>
+                      </ResponsiveContainer>
+                    </div>
+                  </div>
+                )}
+
+                {topTab === "trade" && (
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
+                    <form onSubmit={handleSubmitTx} style={{ background: "#181b20", padding: 12, borderRadius: 8, border: "1px solid #262b33", display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                      <div style={{ gridColumn: "1 / -1", fontSize: 12, fontWeight: 700, color: "#10b981" }}>Transaksi Saham {market}</div>
+                      <select value={txForm.broker_id} onChange={(e) => setTxForm({ ...txForm, broker_id: e.target.value })} style={inputStyle}>
+                        {brokers.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+                      </select>
+                      <input placeholder="Ticker" value={txForm.ticker} onChange={(e) => setTxForm({ ...txForm, ticker: e.target.value })} required style={inputStyle} />
+                      <select value={txForm.tx_type} onChange={(e) => setTxForm({ ...txForm, tx_type: e.target.value })} style={inputStyle}>
+                        <option value="BUY">BUY</option>
+                        <option value="SELL">SELL</option>
+                      </select>
+                      <input type="number" step="any" placeholder="Lembar" value={txForm.shares} onChange={(e) => setTxForm({ ...txForm, shares: e.target.value })} required style={inputStyle} />
+                      <input type="number" step="any" placeholder={`Harga (${activeCurrency})`} value={txForm.price} onChange={(e) => setTxForm({ ...txForm, price: e.target.value })} required style={inputStyle} />
+                      <input type="date" value={txForm.tx_date} onChange={(e) => setTxForm({ ...txForm, tx_date: e.target.value })} required style={inputStyle} />
+                      <button type="submit" style={{ gridColumn: "1 / -1", padding: 8, borderRadius: 6, background: "#10b981", color: "#052e16", border: "none", fontWeight: 700, cursor: "pointer", fontSize: 12 }}>
+                        Simpan Transaksi
+                      </button>
+                    </form>
+
+                    <form onSubmit={handleSubmitDiv} style={{ background: "#181b20", padding: 12, borderRadius: 8, border: "1px solid #262b33", display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                      <div style={{ gridColumn: "1 / -1", fontSize: 12, fontWeight: 700, color: "#38bdf8" }}>Catat Dividen {market}</div>
+                      <select value={divForm.broker_id} onChange={(e) => setDivForm({ ...divForm, broker_id: e.target.value })} style={inputStyle}>
+                        {brokers.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+                      </select>
+                      <input placeholder="Ticker" value={divForm.ticker} onChange={(e) => setDivForm({ ...divForm, ticker: e.target.value })} required style={inputStyle} />
+                      <input type="number" step="any" placeholder="Nominal Kotor" value={divForm.gross_amount} onChange={(e) => setDivForm({ ...divForm, gross_amount: e.target.value })} required style={inputStyle} />
+                      <input type="number" step="any" placeholder="Pajak" value={divForm.tax_amount} onChange={(e) => setDivForm({ ...divForm, tax_amount: e.target.value })} style={inputStyle} />
+                      <input type="date" value={divForm.pay_date} onChange={(e) => setDivForm({ ...divForm, pay_date: e.target.value })} required style={{ ...inputStyle, gridColumn: "1 / -1" }} />
+                      <button type="submit" style={{ gridColumn: "1 / -1", padding: 8, borderRadius: 6, background: "#0ea5e9", color: "#fff", border: "none", fontWeight: 700, cursor: "pointer", fontSize: 12 }}>
+                        Catat Dividen
+                      </button>
+                    </form>
+                  </div>
+                )}
+
+                {topTab === "wallet" && (
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
+                    <form onSubmit={handleSubmitWallet} style={{ background: "#181b20", padding: 12, borderRadius: 8, border: "1px solid #262b33", display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                      <div style={{ gridColumn: "1 / -1", fontSize: 12, fontWeight: 700, color: "#10b981", display: "flex", alignItems: "center", gap: 6 }}>
+                        <Wallet size={14} /> Top Up / Withdraw Wallet
+                      </div>
+                      <select value={walletForm.broker_id} onChange={(e) => setWalletForm({ ...walletForm, broker_id: e.target.value })} style={inputStyle}>
+                        {brokers.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+                      </select>
+                      <select value={walletForm.platform} onChange={(e) => setWalletForm({ ...walletForm, platform: e.target.value })} style={inputStyle}>
+                        <option value="STOCKBIT">Stockbit</option>
+                        <option value="PLUANG">Pluang</option>
+                      </select>
+                      <select value={walletForm.payment_method} onChange={(e) => setWalletForm({ ...walletForm, payment_method: e.target.value })} style={inputStyle}>
+                        <option value="RDN">RDN (Stockbit - Gratis)</option>
+                        <option value="BCA_DIRECT">BCA Direct (Pluang - Gratis)</option>
+                        <option value="VA_BCA_BRI_MDR">VA BCA/BRI/Mandiri (Pluang)</option>
+                        <option value="GOPAY">GoPay (Pluang - 1.665%)</option>
+                        <option value="USD_DIRECT">Direct Deposit USD</option>
+                      </select>
+                      <select value={walletForm.tx_type} onChange={(e) => setWalletForm({ ...walletForm, tx_type: e.target.value })} style={inputStyle}>
+                        <option value="DEPOSIT">DEPOSIT</option>
+                        <option value="WITHDRAW">WITHDRAW</option>
+                      </select>
+                      <input type="number" step="any" placeholder="Nominal Kotor" value={walletForm.gross_amount} onChange={(e) => setWalletForm({ ...walletForm, gross_amount: e.target.value })} required style={inputStyle} />
+                      <input type="date" value={walletForm.tx_date} onChange={(e) => setWalletForm({ ...walletForm, tx_date: e.target.value })} required style={inputStyle} />
+                      <button type="submit" style={{ gridColumn: "1 / -1", padding: 8, borderRadius: 6, background: "#2563eb", color: "#fff", border: "none", fontWeight: 700, cursor: "pointer", fontSize: 12 }}>
+                        Simpan Wallet
+                      </button>
+                    </form>
+
+                    <form onSubmit={handleSubmitFx} style={{ background: "#181b20", padding: 12, borderRadius: 8, border: "1px solid #262b33", display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                      <div style={{ gridColumn: "1 / -1", fontSize: 12, fontWeight: 700, color: "#38bdf8", display: "flex", alignItems: "center", gap: 6 }}>
+                        <ArrowLeftRight size={14} /> Konversi Kurs Pluang (Spread 0.2775%)
+                      </div>
+                      <select value={fxForm.broker_id} onChange={(e) => setFxForm({ ...fxForm, broker_id: e.target.value })} style={inputStyle}>
+                        {brokers.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+                      </select>
+                      <select value={fxForm.direction} onChange={(e) => setFxForm({ ...fxForm, direction: e.target.value })} style={inputStyle}>
+                        <option value="IDR_TO_USD">IDR → USD</option>
+                        <option value="USD_TO_IDR">USD → IDR</option>
+                      </select>
+                      <input type="number" step="any" placeholder="Nominal" value={fxForm.amount} onChange={(e) => setFxForm({ ...fxForm, amount: e.target.value })} required style={inputStyle} />
+                      <input type="number" step="any" placeholder="Kurs Mid-Market" value={fxForm.mid_market_rate} onChange={(e) => setFxForm({ ...fxForm, mid_market_rate: e.target.value })} required style={inputStyle} />
+                      <input type="date" value={fxForm.conv_date} onChange={(e) => setFxForm({ ...fxForm, conv_date: e.target.value })} required style={{ ...inputStyle, gridColumn: "1 / -1" }} />
+                      <button type="submit" style={{ gridColumn: "1 / -1", padding: 8, borderRadius: 6, background: "#0ea5e9", color: "#fff", border: "none", fontWeight: 700, cursor: "pointer", fontSize: 12 }}>
+                        Konversi Sekarang
+                      </button>
+                    </form>
+                  </div>
+                )}
+              </div>
+            </section>
+
+            {/* BAWAH: PORTOFOLIO (STOCKS / ORDERS / DIVIDENDS / WALLET / GROUPS) */}
+            <section style={{ flex: 1, display: "flex", flexDirection: "column", background: "#15181c", overflow: "hidden" }}>
+              {/* Sub-tab & Search */}
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "0 16px", borderBottom: "1px solid #262b33", background: "#181b20", flexShrink: 0 }}>
+                <div style={{ display: "flex", gap: 18 }}>
+                  {[
+                    ["stocks", "Stocks"],
+                    ["orders", "Order / History"],
+                    ["dividends", "Dividends"],
+                    ["wallet", "Wallet Log"],
+                    ["groups", "Groups & Rebalance"],
+                  ].map(([key, label]) => (
+                    <button
+                      key={key}
+                      onClick={() => setBottomTab(key)}
+                      style={{
+                        background: "transparent",
+                        border: "none",
+                        borderBottom: bottomTab === key ? "2px solid #10b981" : "2px solid transparent",
+                        color: bottomTab === key ? "#10b981" : "#94a3b8",
+                        fontSize: 12,
+                        fontWeight: 600,
+                        padding: "8px 0",
+                        cursor: "pointer",
+                      }}
+                    >
+                      {label}
+                    </button>
+                  ))}
                 </div>
-              )}
-            </section>
+                {(bottomTab === "orders" || bottomTab === "dividends") && (
+                  <div style={{ display: "flex", alignItems: "center", gap: 5, background: "#0f1215", padding: "3px 8px", borderRadius: 5, border: "1px solid #2a3038" }}>
+                    <Search size={12} color="#64748b" />
+                    <input
+                      placeholder="Filter ticker..."
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      style={{ background: "transparent", border: "none", color: "#fff", fontSize: 11, outline: "none", width: 100 }}
+                    />
+                  </div>
+                )}
+              </div>
 
-            <section style={cardStyle}>
-              <h2 style={{ marginTop: 0, fontSize: 16 }}>
-                Dividen Bersih {activeTab} per Ticker
-              </h2>
-              {dividendChartData.length === 0 ? (
-                <p style={{ color: "#94a3b8", fontSize: 14 }}>
-                  Belum ada dividen {activeTab}.
-                </p>
-              ) : (
-                <div style={{ width: "100%", height: 220 }}>
-                  <ResponsiveContainer>
-                    <BarChart data={dividendChartData}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#334155" />
-                      <XAxis dataKey="ticker" stroke="#94a3b8" />
-                      <YAxis stroke="#94a3b8" />
-                      <Tooltip
-                        contentStyle={{
-                          background: "#0f172a",
-                          border: "1px solid #334155",
-                          borderRadius: 8,
-                        }}
-                      />
-                      <Bar dataKey="amount" fill="#10b981" radius={[6, 6, 0, 0]} />
-                    </BarChart>
-                  </ResponsiveContainer>
+              {/* Ringkasan Saldo Portfolio */}
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(5, 1fr)", gap: 8, padding: "8px 16px", background: "#181b20", borderBottom: "1px solid #262b33", textAlign: "center", flexShrink: 0 }}>
+                <div>
+                  <div style={{ fontSize: 10, color: "#64748b" }}>Trading Balance ({activeCurrency})</div>
+                  <div style={{ fontSize: 13, fontWeight: 700, color: "#fff" }}>{formatMoney(tradingBalance, activeCurrency)}</div>
                 </div>
-              )}
-            </section>
-          </div>
+                <div>
+                  <div style={{ fontSize: 10, color: "#64748b" }}>Invested ({market})</div>
+                  <div style={{ fontSize: 13, fontWeight: 700, color: "#fff" }}>{formatMoney(totalCostBasis, activeCurrency)}</div>
+                </div>
+                <div>
+                  <div style={{ fontSize: 10, color: "#64748b" }}>Market Value</div>
+                  <div style={{ fontSize: 13, fontWeight: 700, color: "#fff" }}>{formatMoney(totalMarketValue, activeCurrency)}</div>
+                </div>
+                <div>
+                  <div style={{ fontSize: 10, color: "#64748b" }}>P&L ({market})</div>
+                  <div style={{ fontSize: 13, fontWeight: 700, color: totalUnrealizedPL >= 0 ? "#10b981" : "#f43f5e" }}>
+                    {formatMoney(totalUnrealizedPL, activeCurrency)} ({totalPLPct.toFixed(2)}%)
+                  </div>
+                </div>
+                <div>
+                  <div style={{ fontSize: 10, color: "#64748b" }}>Total Equity ({activeCurrency})</div>
+                  <div style={{ fontSize: 13, fontWeight: 700, color: "#38bdf8" }}>{formatMoney(totalEquity, activeCurrency)}</div>
+                </div>
+              </div>
 
-          {/* HOLDINGS KHUSUS MARKET AKTIF */}
-          <section style={{ ...cardStyle, marginBottom: 24, overflowX: "auto" }}>
-            <h2 style={{ marginTop: 0, fontSize: 18 }}>Holdings ({activeTab})</h2>
-            {loading ? (
-              <p style={{ color: "#94a3b8" }}>Memuat...</p>
-            ) : filteredHoldings.length === 0 ? (
-              <p style={{ color: "#94a3b8" }}>
-                Belum ada kepemilikan saham di {activeTab}.
-              </p>
-            ) : (
-              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 14 }}>
-                <thead>
-                  <tr style={{ borderBottom: "1px solid #334155", textAlign: "left", color: "#94a3b8" }}>
-                    <th style={{ padding: 8 }}>Ticker</th>
-                    <th style={{ padding: 8 }}>Lembar</th>
-                    <th style={{ padding: 8 }}>Avg Price</th>
-                    <th style={{ padding: 8 }}>Harga Live</th>
-                    <th style={{ padding: 8 }}>Total Modal</th>
-                    <th style={{ padding: 8 }}>Nilai Pasar</th>
-                    <th style={{ padding: 8 }}>Floating P/L</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredHoldings.map((h) => (
-                    <tr key={h.ticker} style={{ borderBottom: "1px solid #334155" }}>
-                      <td style={{ padding: 10, fontWeight: 600 }}>{h.ticker}</td>
-                      <td style={{ padding: 10 }}>{h.shares}</td>
-                      <td style={{ padding: 10 }}>
-                        {formatMoney(h.avg_price, h.currency)}
-                      </td>
-                      <td style={{ padding: 10 }}>
-                        {formatMoney(h.current_price, h.currency)}
-                      </td>
-                      <td style={{ padding: 10 }}>
-                        {formatMoney(h.total_cost, h.currency)}
-                      </td>
-                      <td style={{ padding: 10 }}>
-                        {formatMoney(h.market_value, h.currency)}
-                      </td>
-                      <td
-                        style={{
-                          padding: 10,
-                          color: h.unrealized_pl >= 0 ? "#4ade80" : "#f87171",
-                          fontWeight: 600,
-                        }}
-                      >
-                        {formatMoney(h.unrealized_pl, h.currency)} ({h.unrealized_pl_pct}%)
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-          </section>
-
-          {/* FORM WALLET & FX */}
-          <div
-            style={{
-              display: "grid",
-              gridTemplateColumns: "repeat(auto-fit, minmax(340px, 1fr))",
-              gap: 16,
-              marginBottom: 24,
-            }}
-          >
-            <section style={cardStyle}>
-              <h2 style={{ marginTop: 0, fontSize: 16, display: "flex", alignItems: "center", gap: 8 }}>
-                <Wallet size={18} /> Top Up / Withdraw Wallet
-              </h2>
-              <form onSubmit={handleSubmitWallet} style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-                <select value={walletForm.broker_id} onChange={(e) => setWalletForm({ ...walletForm, broker_id: e.target.value })} style={inputStyle}>
-                  {brokers.map((b) => (
-                    <option key={b.id} value={b.id}>{b.name}</option>
-                  ))}
-                </select>
-                <select value={walletForm.platform} onChange={(e) => setWalletForm({ ...walletForm, platform: e.target.value })} style={inputStyle}>
-                  <option value="STOCKBIT">Stockbit</option>
-                  <option value="PLUANG">Pluang</option>
-                </select>
-                <select value={walletForm.payment_method} onChange={(e) => setWalletForm({ ...walletForm, payment_method: e.target.value })} style={inputStyle}>
-                  <option value="RDN">RDN (Stockbit - Gratis)</option>
-                  <option value="BCA_DIRECT">BCA Direct (Pluang - Gratis)</option>
-                  <option value="VA_BCA_BRI_MDR">VA BCA/BRI/Mandiri (Pluang)</option>
-                  <option value="GOPAY">GoPay (Pluang - 1.665%)</option>
-                  <option value="USD_DIRECT">Direct Deposit USD</option>
-                </select>
-                <select value={walletForm.tx_type} onChange={(e) => setWalletForm({ ...walletForm, tx_type: e.target.value })} style={inputStyle}>
-                  <option value="DEPOSIT">DEPOSIT</option>
-                  <option value="WITHDRAW">WITHDRAW</option>
-                </select>
-                <input type="number" step="any" placeholder="Nominal Kotor" value={walletForm.gross_amount} onChange={(e) => setWalletForm({ ...walletForm, gross_amount: e.target.value })} required style={inputStyle} />
-                <input type="date" value={walletForm.tx_date} onChange={(e) => setWalletForm({ ...walletForm, tx_date: e.target.value })} required style={inputStyle} />
-                <button type="submit" style={{ gridColumn: "1 / -1", padding: 10, borderRadius: 8, background: "#2563eb", color: "#fff", border: "none", fontWeight: 600, cursor: "pointer" }}>
-                  Simpan Transaksi Wallet
-                </button>
-              </form>
-            </section>
-
-            {activeTab === "US" && (
-              <section style={cardStyle}>
-                <h2 style={{ marginTop: 0, fontSize: 16, display: "flex", alignItems: "center", gap: 8 }}>
-                  <ArrowLeftRight size={18} /> Konversi Kurs Pluang (IDR ↔ USD)
-                </h2>
-                <form onSubmit={handleSubmitFx} style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-                  <select value={fxForm.broker_id} onChange={(e) => setFxForm({ ...fxForm, broker_id: e.target.value })} style={inputStyle}>
-                    {brokers.map((b) => (
-                      <option key={b.id} value={b.id}>{b.name}</option>
-                    ))}
-                  </select>
-                  <select value={fxForm.direction} onChange={(e) => setFxForm({ ...fxForm, direction: e.target.value })} style={inputStyle}>
-                    <option value="IDR_TO_USD">IDR → USD</option>
-                    <option value="USD_TO_IDR">USD → IDR</option>
-                  </select>
-                  <input type="number" step="any" placeholder="Nominal Sumber" value={fxForm.amount} onChange={(e) => setFxForm({ ...fxForm, amount: e.target.value })} required style={inputStyle} />
-                  <input type="number" step="any" placeholder="Kurs Mid-Market" value={fxForm.mid_market_rate} onChange={(e) => setFxForm({ ...fxForm, mid_market_rate: e.target.value })} required style={inputStyle} />
-                  <input type="date" value={fxForm.conv_date} onChange={(e) => setFxForm({ ...fxForm, conv_date: e.target.value })} required style={{ ...inputStyle, gridColumn: "1 / -1" }} />
-                  <button type="submit" style={{ gridColumn: "1 / -1", padding: 10, borderRadius: 8, background: "#0ea5e9", color: "#fff", border: "none", fontWeight: 600, cursor: "pointer" }}>
-                    Konversi (Spread 0.2775%)
-                  </button>
-                </form>
-              </section>
-            )}
-          </div>
-
-          {/* FORM TRANSAKSI & DIVIDEN (TERKUNCI SESUAI MARKET AKTIF) */}
-          <div
-            style={{
-              display: "grid",
-              gridTemplateColumns: "repeat(auto-fit, minmax(340px, 1fr))",
-              gap: 16,
-              marginBottom: 24,
-            }}
-          >
-            <section style={cardStyle}>
-              <h2 style={{ marginTop: 0, fontSize: 16, display: "flex", alignItems: "center", gap: 8 }}>
-                <PlusCircle size={18} /> Tambah Transaksi Saham {activeTab}
-              </h2>
-              <form onSubmit={handleSubmitTx} style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-                <select value={txForm.broker_id} onChange={(e) => setTxForm({ ...txForm, broker_id: e.target.value })} style={inputStyle}>
-                  {brokers.map((b) => (
-                    <option key={b.id} value={b.id}>{b.name}</option>
-                  ))}
-                </select>
-                <input placeholder={activeTab === "IDX" ? "BBCA.JK" : "JEPI"} value={txForm.ticker} onChange={(e) => setTxForm({ ...txForm, ticker: e.target.value })} required style={inputStyle} />
-                <select value={txForm.tx_type} onChange={(e) => setTxForm({ ...txForm, tx_type: e.target.value })} style={inputStyle}>
-                  <option value="BUY">BUY</option>
-                  <option value="SELL">SELL</option>
-                </select>
-                <input type="number" step="any" placeholder="Lembar" value={txForm.shares} onChange={(e) => setTxForm({ ...txForm, shares: e.target.value })} required style={inputStyle} />
-                <input type="number" step="any" placeholder={`Harga (${activeCurrency})`} value={txForm.price} onChange={(e) => setTxForm({ ...txForm, price: e.target.value })} required style={inputStyle} />
-                <input type="date" value={txForm.tx_date} onChange={(e) => setTxForm({ ...txForm, tx_date: e.target.value })} required style={inputStyle} />
-                <button type="submit" style={{ gridColumn: "1 / -1", padding: 10, borderRadius: 8, background: "#16a34a", color: "#fff", border: "none", fontWeight: 600, cursor: "pointer" }}>
-                  Simpan Transaksi {activeTab}
-                </button>
-              </form>
-            </section>
-
-            <section style={cardStyle}>
-              <h2 style={{ marginTop: 0, fontSize: 16, display: "flex", alignItems: "center", gap: 8 }}>
-                <Coins size={18} /> Catat Dividen {activeTab}
-              </h2>
-              <form onSubmit={handleSubmitDiv} style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-                <select value={divForm.broker_id} onChange={(e) => setDivForm({ ...divForm, broker_id: e.target.value })} style={inputStyle}>
-                  {brokers.map((b) => (
-                    <option key={b.id} value={b.id}>{b.name}</option>
-                  ))}
-                </select>
-                <input placeholder={activeTab === "IDX" ? "BBRI.JK" : "JEPI"} value={divForm.ticker} onChange={(e) => setDivForm({ ...divForm, ticker: e.target.value })} required style={inputStyle} />
-                <input type="number" step="any" placeholder={`Nominal Kotor (${activeCurrency})`} value={divForm.gross_amount} onChange={(e) => setDivForm({ ...divForm, gross_amount: e.target.value })} required style={inputStyle} />
-                <input type="number" step="any" placeholder={`Pajak (${activeCurrency})`} value={divForm.tax_amount} onChange={(e) => setDivForm({ ...divForm, tax_amount: e.target.value })} style={inputStyle} />
-                <input type="date" value={divForm.pay_date} onChange={(e) => setDivForm({ ...divForm, pay_date: e.target.value })} required style={{ ...inputStyle, gridColumn: "1 / -1" }} />
-                <button type="submit" style={{ gridColumn: "1 / -1", padding: 10, borderRadius: 8, background: "#10b981", color: "#fff", border: "none", fontWeight: 600, cursor: "pointer" }}>
-                  Catat Dividen {activeTab}
-                </button>
-              </form>
-            </section>
-          </div>
-
-          {/* RIWAYAT TRANSAKSI (TERFILTER SESUAI TAB) */}
-          <section style={{ ...cardStyle, overflowX: "auto", marginBottom: 24 }}>
-            <h2 style={{ marginTop: 0, fontSize: 16 }}>
-              Riwayat Transaksi Saham {activeTab}
-            </h2>
-            {filteredTransactions.length === 0 ? (
-              <p style={{ color: "#94a3b8", fontSize: 14 }}>
-                Belum ada riwayat transaksi {activeTab}.
-              </p>
-            ) : (
-              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
-                <thead>
-                  <tr style={{ borderBottom: "1px solid #334155", textAlign: "left", color: "#94a3b8" }}>
-                    <th style={{ padding: 8 }}>Tanggal</th>
-                    <th style={{ padding: 8 }}>Ticker</th>
-                    <th style={{ padding: 8 }}>Tipe</th>
-                    <th style={{ padding: 8 }}>Lembar</th>
-                    <th style={{ padding: 8 }}>Harga</th>
-                    <th style={{ padding: 8 }}>Aksi</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredTransactions.slice(0, 10).map((t) => (
-                    <tr key={t.id} style={{ borderBottom: "1px solid #334155" }}>
-                      <td style={{ padding: 8 }}>{t.tx_date}</td>
-                      <td style={{ padding: 8, fontWeight: 600 }}>{t.ticker}</td>
-                      <td style={{ padding: 8, color: t.tx_type === "BUY" ? "#4ade80" : "#f87171" }}>
-                        {t.tx_type}
-                      </td>
-                      <td style={{ padding: 8 }}>{t.shares}</td>
-                      <td style={{ padding: 8 }}>{formatMoney(t.price, activeCurrency)}</td>
-                      <td style={{ padding: 8 }}>
-                        <button onClick={() => handleDelete("transactions", t.id, "transaksi")} style={{ background: "#dc2626", color: "#fff", border: "none", borderRadius: 6, padding: "4px 8px", cursor: "pointer" }}>
-                          <Trash2 size={14} />
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-          </section>
-
-          {/* RIWAYAT DIVIDEN (TERFILTER) & WALLET */}
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(340px, 1fr))", gap: 16 }}>
-            <section style={{ ...cardStyle, overflowX: "auto" }}>
-              <h2 style={{ marginTop: 0, fontSize: 16 }}>Riwayat Dividen {activeTab}</h2>
-              {filteredDividends.length === 0 ? (
-                <p style={{ color: "#94a3b8", fontSize: 14 }}>
-                  Belum ada riwayat dividen {activeTab}.
-                </p>
-              ) : (
-                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
-                  <thead>
-                    <tr style={{ borderBottom: "1px solid #334155", textAlign: "left", color: "#94a3b8" }}>
-                      <th style={{ padding: 8 }}>Tanggal</th>
-                      <th style={{ padding: 8 }}>Ticker</th>
-                      <th style={{ padding: 8 }}>Net</th>
-                      <th style={{ padding: 8 }}>Aksi</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filteredDividends.slice(0, 10).map((d) => (
-                      <tr key={d.id} style={{ borderBottom: "1px solid #334155" }}>
-                        <td style={{ padding: 8 }}>{d.pay_date}</td>
-                        <td style={{ padding: 8, fontWeight: 600 }}>{d.ticker}</td>
-                        <td style={{ padding: 8, color: "#4ade80" }}>
-                          {formatMoney(d.net_amount, activeCurrency)}
-                        </td>
-                        <td style={{ padding: 8 }}>
-                          <button onClick={() => handleDelete("dividends", d.id, "dividen")} style={{ background: "#dc2626", color: "#fff", border: "none", borderRadius: 6, padding: "4px 8px", cursor: "pointer" }}>
-                            <Trash2 size={14} />
-                          </button>
-                        </td>
+              {/* Tabel Bawah */}
+              <div style={{ flex: 1, overflowY: "auto" }}>
+                {bottomTab === "stocks" && (
+                  <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
+                    <thead style={{ position: "sticky", top: 0, background: "#181b20", color: "#64748b", textAlign: "left" }}>
+                      <tr>
+                        <th style={{ padding: "8px 14px" }}>Symbol</th>
+                        <th style={{ padding: "8px 14px", textAlign: "right" }}>Current Price</th>
+                        <th style={{ padding: "8px 14px", textAlign: "right" }}>Avg Price</th>
+                        <th style={{ padding: "8px 14px", textAlign: "right" }}>Shares</th>
+                        <th style={{ padding: "8px 14px", textAlign: "right" }}>Market Value</th>
+                        <th style={{ padding: "8px 14px", textAlign: "right" }}>Invested</th>
+                        <th style={{ padding: "8px 14px", textAlign: "right" }}>P&L</th>
+                        <th style={{ padding: "8px 14px", textAlign: "right" }}>%</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </section>
+                    </thead>
+                    <tbody>
+                      {marketHoldings.map((h) => {
+                        const pos = h.unrealized_pl >= 0;
+                        return (
+                          <tr
+                            key={h.ticker}
+                            onClick={() => selectStock(h.ticker)}
+                            style={{ borderBottom: "1px solid #1e232a", cursor: "pointer", background: selectedTicker === h.ticker ? "#1f242c" : "transparent" }}
+                          >
+                            <td style={{ padding: "8px 14px", fontWeight: 700, color: "#fff" }}>{h.ticker}</td>
+                            <td style={{ padding: "8px 14px", textAlign: "right" }}>{formatMoney(h.current_price, h.currency)}</td>
+                            <td style={{ padding: "8px 14px", textAlign: "right", color: "#94a3b8" }}>{formatMoney(h.avg_price, h.currency)}</td>
+                            <td style={{ padding: "8px 14px", textAlign: "right", color: "#94a3b8" }}>{h.shares}</td>
+                            <td style={{ padding: "8px 14px", textAlign: "right" }}>{formatMoney(h.market_value, h.currency)}</td>
+                            <td style={{ padding: "8px 14px", textAlign: "right", color: "#94a3b8" }}>{formatMoney(h.total_cost, h.currency)}</td>
+                            <td style={{ padding: "8px 14px", textAlign: "right", fontWeight: 600, color: pos ? "#10b981" : "#f43f5e" }}>
+                              {formatMoney(h.unrealized_pl, h.currency)}
+                            </td>
+                            <td style={{ padding: "8px 14px", textAlign: "right", fontWeight: 600, color: pos ? "#10b981" : "#f43f5e" }}>
+                              {pos ? "+" : ""}{h.unrealized_pl_pct}%
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                )}
 
-            <section style={{ ...cardStyle, overflowX: "auto" }}>
-              <h2 style={{ marginTop: 0, fontSize: 16 }}>Riwayat Wallet</h2>
-              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
-                <thead>
-                  <tr style={{ borderBottom: "1px solid #334155", textAlign: "left", color: "#94a3b8" }}>
-                    <th style={{ padding: 8 }}>Tanggal</th>
-                    <th style={{ padding: 8 }}>Tipe</th>
-                    <th style={{ padding: 8 }}>Net</th>
-                    <th style={{ padding: 8 }}>Aksi</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {walletTxs.slice(0, 10).map((w) => (
-                    <tr key={w.id} style={{ borderBottom: "1px solid #334155" }}>
-                      <td style={{ padding: 8 }}>{w.tx_date}</td>
-                      <td style={{ padding: 8 }}>{w.tx_type}</td>
-                      <td style={{ padding: 8 }}>{formatMoney(w.net_amount, w.currency)}</td>
-                      <td style={{ padding: 8 }}>
-                        <button onClick={() => handleDelete("wallet/transactions", w.id, "wallet")} style={{ background: "#dc2626", color: "#fff", border: "none", borderRadius: 6, padding: "4px 8px", cursor: "pointer" }}>
-                          <Trash2 size={14} />
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+                {bottomTab === "orders" && (
+                  <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
+                    <thead style={{ position: "sticky", top: 0, background: "#181b20", color: "#64748b", textAlign: "left" }}>
+                      <tr>
+                        <th style={{ padding: "8px 14px" }}>Tanggal</th>
+                        <th style={{ padding: "8px 14px" }}>Ticker</th>
+                        <th style={{ padding: "8px 14px" }}>Tipe</th>
+                        <th style={{ padding: "8px 14px", textAlign: "right" }}>Lembar</th>
+                        <th style={{ padding: "8px 14px", textAlign: "right" }}>Harga</th>
+                        <th style={{ padding: "8px 14px", textAlign: "right" }}>Aksi</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {marketTransactions.map((t) => (
+                        <tr key={t.id} style={{ borderBottom: "1px solid #1e232a" }}>
+                          <td style={{ padding: "8px 14px" }}>{t.tx_date}</td>
+                          <td style={{ padding: "8px 14px", fontWeight: 700, color: "#fff" }}>{t.ticker}</td>
+                          <td style={{ padding: "8px 14px", color: t.tx_type === "BUY" ? "#10b981" : "#f43f5e" }}>{t.tx_type}</td>
+                          <td style={{ padding: "8px 14px", textAlign: "right" }}>{t.shares}</td>
+                          <td style={{ padding: "8px 14px", textAlign: "right" }}>{formatMoney(t.price, activeCurrency)}</td>
+                          <td style={{ padding: "8px 14px", display: "flex", justifyContent: "flex-end", gap: 6 }}>
+                            <button onClick={() => handleEditTx(t)} style={{ background: "#f59e0b", color: "#000", border: "none", borderRadius: 4, padding: "3px 6px", cursor: "pointer" }}><Pencil size={12} /></button>
+                            <button onClick={() => handleDelete("transactions", t.id, "transaksi")} style={{ background: "#dc2626", color: "#fff", border: "none", borderRadius: 4, padding: "3px 6px", cursor: "pointer" }}><Trash2 size={12} /></button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+
+                {bottomTab === "dividends" && (
+                  <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
+                    <thead style={{ position: "sticky", top: 0, background: "#181b20", color: "#64748b", textAlign: "left" }}>
+                      <tr>
+                        <th style={{ padding: "8px 14px" }}>Tanggal</th>
+                        <th style={{ padding: "8px 14px" }}>Ticker</th>
+                        <th style={{ padding: "8px 14px", textAlign: "right" }}>Net</th>
+                        <th style={{ padding: "8px 14px", textAlign: "right" }}>Aksi</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {marketDividends.map((d) => (
+                        <tr key={d.id} style={{ borderBottom: "1px solid #1e232a" }}>
+                          <td style={{ padding: "8px 14px" }}>{d.pay_date}</td>
+                          <td style={{ padding: "8px 14px", fontWeight: 700, color: "#fff" }}>{d.ticker}</td>
+                          <td style={{ padding: "8px 14px", textAlign: "right", color: "#10b981" }}>{formatMoney(d.net_amount, activeCurrency)}</td>
+                          <td style={{ padding: "8px 14px", display: "flex", justifyContent: "flex-end", gap: 6 }}>
+                            <button onClick={() => handleEditDiv(d)} style={{ background: "#f59e0b", color: "#000", border: "none", borderRadius: 4, padding: "3px 6px", cursor: "pointer" }}><Pencil size={12} /></button>
+                            <button onClick={() => handleDelete("dividends", d.id, "dividen")} style={{ background: "#dc2626", color: "#fff", border: "none", borderRadius: 4, padding: "3px 6px", cursor: "pointer" }}><Trash2 size={12} /></button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+
+                {bottomTab === "wallet" && (
+                  <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
+                    <thead style={{ position: "sticky", top: 0, background: "#181b20", color: "#64748b", textAlign: "left" }}>
+                      <tr>
+                        <th style={{ padding: "8px 14px" }}>Tanggal</th>
+                        <th style={{ padding: "8px 14px" }}>Tipe</th>
+                        <th style={{ padding: "8px 14px", textAlign: "right" }}>Net</th>
+                        <th style={{ padding: "8px 14px", textAlign: "right" }}>Aksi</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {walletTxs.map((w) => (
+                        <tr key={w.id} style={{ borderBottom: "1px solid #1e232a" }}>
+                          <td style={{ padding: "8px 14px" }}>{w.tx_date}</td>
+                          <td style={{ padding: "8px 14px" }}>{w.tx_type}</td>
+                          <td style={{ padding: "8px 14px", textAlign: "right" }}>{formatMoney(w.net_amount, w.currency)}</td>
+                          <td style={{ padding: "8px 14px", textAlign: "right" }}>
+                            <button onClick={() => handleDelete("wallet/transactions", w.id, "wallet")} style={{ background: "#dc2626", color: "#fff", border: "none", borderRadius: 4, padding: "3px 6px", cursor: "pointer" }}><Trash2 size={12} /></button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+
+                {bottomTab === "groups" && (
+                  <div style={{ padding: 14, display: "grid", gridTemplateColumns: "1fr 220px", gap: 16 }}>
+                    <div>
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 12 }}>
+                        {["ALL", "IDX", "US"].map((k) => (
+                          <button
+                            key={k}
+                            onClick={() => setPortfolioFilter(k)}
+                            style={{ padding: "4px 10px", borderRadius: 14, fontSize: 11, border: "1px solid #2a3038", background: portfolioFilter === k ? "#10b981" : "#181b20", color: portfolioFilter === k ? "#052e16" : "#94a3b8", cursor: "pointer" }}
+                          >
+                            {k}
+                          </button>
+                        ))}
+                        {groups.map((g) => (
+                          <span key={g.id} onClick={() => setPortfolioFilter(g.id)} style={{ padding: "4px 10px", borderRadius: 14, fontSize: 11, border: "1px solid #2a3038", background: portfolioFilter === g.id ? "#3b82f6" : "#181b20", color: "#fff", cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 5 }}>
+                            {g.name} ({g.target_pct}%)
+                            <button onClick={(e) => handleDeleteGroup(g, e)} style={{ background: "transparent", border: "none", color: "#f87171", cursor: "pointer", padding: 0 }}>×</button>
+                          </span>
+                        ))}
+                      </div>
+                      <form onSubmit={handleAddGroup} style={{ display: "flex", gap: 6, marginBottom: 12 }}>
+                        <input placeholder="Nama grup baru..." value={newGroupName} onChange={(e) => setNewGroupName(e.target.value)} style={{ ...inputStyle, width: 150 }} />
+                        <input type="number" placeholder="Target %" value={newGroupTarget} onChange={(e) => setNewGroupTarget(e.target.value)} style={{ ...inputStyle, width: 80 }} />
+                        <button type="submit" style={{ background: "#10b981", color: "#052e16", border: "none", borderRadius: 6, padding: "0 12px", fontWeight: 700, cursor: "pointer", fontSize: 11 }}>Buat</button>
+                      </form>
+                      <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
+                        <thead>
+                          <tr style={{ borderBottom: "1px solid #262b33", color: "#64748b", textAlign: "left" }}>
+                            <th style={{ padding: 6 }}>Ticker</th>
+                            <th style={{ padding: 6 }}>Nilai (IDR)</th>
+                            <th style={{ padding: 6 }}>Grup</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {portfolioFiltered.map((h) => (
+                            <tr key={h.ticker} style={{ borderBottom: "1px solid #1e232a" }}>
+                              <td style={{ padding: 6, fontWeight: 700 }}>{h.ticker}</td>
+                              <td style={{ padding: 6 }}>{formatMoney(h.market === "US" ? h.market_value * liveFx : h.market_value, "IDR")}</td>
+                              <td style={{ padding: 6 }}>
+                                <select value={assignments[h.ticker] || ""} onChange={(e) => handleAssignGroup(h.ticker, e.target.value)} style={{ ...inputStyle, width: 140, padding: "4px 6px" }}>
+                                  <option value="">-- Tanpa Grup --</option>
+                                  {groups.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
+                                </select>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                    <div style={{ height: 180 }}>
+                      <ResponsiveContainer width="100%" height="100%">
+                        <PieChart>
+                          <Pie data={pieData} dataKey="value" nameKey="name" innerRadius={40} outerRadius={70}>
+                            {pieData.map((entry, idx) => <Cell key={entry.name} fill={COLORS[idx % COLORS.length]} />)}
+                          </Pie>
+                          <Tooltip formatter={(v) => formatMoney(v, "IDR")} contentStyle={{ background: "#181b20", border: "1px solid #2a3038", fontSize: 11 }} />
+                        </PieChart>
+                      </ResponsiveContainer>
+                    </div>
+                  </div>
+                )}
+              </div>
             </section>
-          </div>
+          </main>
         </div>
-      )}
+      </div>
     </div>
   );
 }
