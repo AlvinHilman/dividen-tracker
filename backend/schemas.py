@@ -1,6 +1,6 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from datetime import date
-from typing import Optional
+from typing import Literal, Optional
 
 
 # --- AUTH ---
@@ -43,20 +43,16 @@ class BrokerResponse(BrokerCreate):
 # --- TRANSAKSI SAHAM ---
 class TransactionCreate(BaseModel):
     broker_id: int
-    ticker: str
-    market: str
-    tx_type: str
-    shares: float
-    price: float
+    ticker: str = Field(min_length=1, max_length=20)
+    market: Literal["IDX", "US"]
+    tx_type: Literal["BUY", "SELL"]
+    shares: float = Field(gt=0)
+    price: float = Field(gt=0)
     tx_date: date
 
 class TransactionUpdate(BaseModel):
-    ticker: Optional[str] = None
-    market: Optional[str] = None
-    tx_type: Optional[str] = None
-    shares: Optional[float] = None
-    price: Optional[float] = None
-    tx_date: Optional[date] = None
+    shares: Optional[float] = Field(default=None, gt=0)
+    price: Optional[float] = Field(default=None, gt=0)
 
 class TransactionResponse(TransactionCreate):
     id: int
@@ -68,18 +64,15 @@ class TransactionResponse(TransactionCreate):
 # --- DIVIDEN ---
 class DividendCreate(BaseModel):
     broker_id: int
-    ticker: str
-    market: str
-    gross_amount: float
-    tax_amount: float = 0.0
+    ticker: str = Field(min_length=1, max_length=20)
+    market: Literal["IDX", "US"]
+    gross_amount: float = Field(gt=0)
+    tax_amount: float = Field(default=0.0, ge=0)
     pay_date: date
 
 class DividendUpdate(BaseModel):
-    ticker: Optional[str] = None
-    market: Optional[str] = None
-    gross_amount: Optional[float] = None
-    tax_amount: Optional[float] = None
-    pay_date: Optional[date] = None
+    gross_amount: Optional[float] = Field(default=None, gt=0)
+    tax_amount: Optional[float] = Field(default=None, ge=0)
 
 class DividendResponse(DividendCreate):
     id: int
@@ -95,9 +88,9 @@ class WalletTxCreate(BaseModel):
     platform: str = "STOCKBIT"
     payment_method: str = "RDN"
     currency: str = "IDR"
-    tx_type: str = "DEPOSIT"
-    gross_amount: float
-    fee_amount: float = 0.0
+    tx_type: Literal["DEPOSIT", "WITHDRAW"] = "DEPOSIT"
+    gross_amount: float = Field(gt=0)
+    fee_amount: float = Field(default=0.0, ge=0)
     note: str = ""
     tx_date: date
 
@@ -126,9 +119,9 @@ class WalletTxResponse(BaseModel):
 
 class FXConvertCreate(BaseModel):
     broker_id: int
-    direction: str = "IDR_TO_USD"
-    amount: float
-    mid_market_rate: float
+    direction: Literal["IDR_TO_USD", "USD_TO_IDR"] = "IDR_TO_USD"
+    amount: float = Field(gt=0)
+    mid_market_rate: float = Field(gt=0)
     conv_date: date
 
 class FXConvertResponse(BaseModel):

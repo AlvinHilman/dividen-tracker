@@ -77,6 +77,8 @@ class WalletTransaction(Base):
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
     broker_id = Column(Integer, ForeignKey("brokers.id"), nullable=False)
+    platform = Column(String, default="STOCKBIT")
+    payment_method = Column(String, default="RDN")
     currency = Column(String, nullable=False)
     tx_type = Column(String, nullable=False)  # DEPOSIT / WITHDRAW
     gross_amount = Column(Float, nullable=False)

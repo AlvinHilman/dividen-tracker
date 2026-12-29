@@ -5,11 +5,15 @@ from jose import JWTError, jwt
 from passlib.context import CryptContext
 from sqlalchemy.orm import Session
 import os
+import secrets
 
 from database import get_db
 import models
 
-SECRET_KEY = os.getenv("SECRET_KEY", "ganti-secret-key-ini-dengan-teks-acak-panjang")
+SECRET_KEY = os.getenv("SECRET_KEY")
+if not SECRET_KEY:
+    SECRET_KEY = secrets.token_hex(32)
+    print("PERINGATAN: SECRET_KEY belum ada di .env, login akan hangus setiap server restart.")
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24 * 7  # 7 hari
 

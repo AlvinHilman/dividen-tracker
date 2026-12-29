@@ -2,76 +2,117 @@ from datetime import date, datetime, timedelta
 from typing import Optional
 import os
 
-from fastapi import Depends, FastAPI, HTTPException, Query, status
+from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.security import OAuth2PasswordBearer
-from jose import JWTError, jwt
-from passlib.context import CryptContext
-from sqlalchemy import func
+from fastapi.responses import JSONResponse
+from sqlalchemy import inspect, text
 from sqlalchemy.orm import Session
 import yfinance as yf
 
 import models
 import schemas
-from database import Base, engine, get_db
+from auth import create_access_token, get_current_user, hash_password, verify_password
+from database import Base, SessionLocal, engine, get_db
 
 # Buat semua tabel di PostgreSQL jika belum ada
 Base.metadata.create_all(bind=engine)
+
+
+def upgrade_schema():
+    """create_all tidak menambah kolom ke tabel lama, jadi kolom yang kurang ditambahkan di sini."""
+    insp = inspect(engine)
+    with engine.begin() as conn:
+        user_cols = {c["name"] for c in insp.get_columns("users")}
+        if "password_hash" in user_cols and "hashed_password" not in user_cols:
+            conn.execute(text("ALTER TABLE users RENAME COLUMN password_hash TO hashed_password"))
+            user_cols.add("hashed_password")
+        for table in Base.metadata.sorted_tables:
+            have = user_cols if table.name == "users" else {c["name"] for c in insp.get_columns(table.name)}
+            for col in table.columns:
+                if col.name in have:
+                    continue
+                ddl = f"ALTER TABLE {table.name} ADD COLUMN {col.name} {col.type.compile(engine.dialect)}"
+                if col.default is not None and col.default.is_scalar:
+                    value = col.default.arg
+                    ddl += f" DEFAULT '{value}'" if isinstance(value, str) else f" DEFAULT {str(value).upper()}"
+                conn.execute(text(ddl))
+
+
+def seed_brokers():
+    with SessionLocal() as db:
+        names = [b.name.upper() for b in db.query(models.Broker).all()]
+        for name, market in (("Stockbit", "IDX"), ("Pluang", "US")):
+            if not any(name.upper() in n for n in names):
+                db.add(models.Broker(name=name, market=market))
+        db.commit()
+
+
+upgrade_schema()
+seed_brokers()
 
 app = FastAPI(title="Dividend & Portfolio Aggregator API")
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
-    allow_credentials=True,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# --- AUTH CONFIG ---
-SECRET_KEY = os.getenv("SECRET_KEY", "super-secret-dividend-tracker-key-2026")
-ALGORITHM = "HS256"
-ACCESS_TOKEN_EXPIRE_DAYS = 7
-
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login")
+@app.exception_handler(RequestValidationError)
+def validation_error(request, exc):
+    pesan = "; ".join(f"{e['loc'][-1]}: {e['msg']}" for e in exc.errors())
+    return JSONResponse(status_code=422, content={"detail": f"Data tidak valid ({pesan})"})
 
 
-def hash_password(password: str) -> str:
-    return pwd_context.hash(password)
+def normalize_ticker(ticker: str, market: str) -> str:
+    ticker = ticker.strip().upper()
+    if market.upper() == "IDX" and not ticker.endswith(".JK"):
+        ticker += ".JK"
+    return ticker
 
 
-def verify_password(plain: str, hashed: str) -> bool:
-    return pwd_context.verify(plain, hashed)
+def require_broker(db: Session, broker_id: int):
+    if not db.get(models.Broker, broker_id):
+        raise HTTPException(status_code=400, detail="Broker tidak ditemukan")
 
 
-def create_access_token(data: dict) -> str:
-    to_encode = data.copy()
-    expire = datetime.utcnow() + timedelta(days=ACCESS_TOKEN_EXPIRE_DAYS)
-    to_encode.update({"exp": expire})
-    return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
+def ensure_no_oversell(db: Session, user_id: int):
+    """Tolak perubahan yang membuat kepemilikan minus pada tanggal mana pun."""
+    db.flush()
+    rows = db.query(models.Transaction).filter(models.Transaction.user_id == user_id).all()
+    held = {}
+    # Pada tanggal yang sama, beli dihitung lebih dulu
+    for t in sorted(rows, key=lambda x: (x.tx_date, x.tx_type != "BUY", x.id)):
+        key = normalize_ticker(t.ticker, t.market)
+        held[key] = held.get(key, 0.0) + (t.shares if t.tx_type == "BUY" else -t.shares)
+        if held[key] < -1e-9:
+            db.rollback()
+            raise HTTPException(status_code=400, detail=f"Jumlah jual {key} melebihi kepemilikan")
 
 
-def get_current_user(
-    token: str = Depends(oauth2_scheme),
-    db: Session = Depends(get_db),
-) -> models.User:
-    credentials_exception = HTTPException(
-        status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="Token tidak valid atau sudah kedaluwarsa",
-    )
-    try:
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-        user_id = payload.get("sub")
-        if user_id is None:
-            raise credentials_exception
-    except JWTError:
-        raise credentials_exception
+def sorted_transactions(db: Session, user_id: int):
+    rows = db.query(models.Transaction).filter(models.Transaction.user_id == user_id).all()
+    return sorted(rows, key=lambda x: (x.tx_date, x.tx_type != "BUY", x.id))
 
-    user = db.query(models.User).filter(models.User.id == int(user_id)).first()
-    if not user:
-        raise credentials_exception
-    return user
+
+def daily_stamp_duty(txs) -> dict:
+    """Bea meterai Rp10.000 sekali per hari per broker jika total transaksi IDX > Rp10 juta."""
+    totals, first = {}, {}
+    for t in txs:
+        if t.market == "IDX":
+            key = (t.tx_date, t.broker_id)
+            totals[key] = totals.get(key, 0.0) + t.shares * t.price
+            first.setdefault(key, t.id)
+    return {first[k]: 10000.0 for k, total in totals.items() if total > 10_000_000}
+
+
+def transaction_fee(t, stamps: dict, is_plus: bool = False) -> float:
+    if t.market == "IDX":
+        return calc_idx_fee(t.tx_type, t.shares, t.price) + stamps.get(t.id, 0.0)
+    return calc_us_fee(t.tx_type, t.shares, t.price, is_plus)
 
 
 # --- HELPER HARGA & KURS ---
@@ -98,12 +139,9 @@ def fetch_live_fx(fallback: float = 18419.0) -> float:
 
 
 # --- FEE CALCULATORS ---
-def calc_idx_fee(tx_type: str, shares: float, price: float) -> tuple[float, float]:
-    gross = shares * price
+def calc_idx_fee(tx_type: str, shares: float, price: float) -> float:
     rate = 0.0015 if tx_type == "BUY" else 0.0025
-    fee = gross * rate
-    stamp_duty = 10000.0 if gross > 10_000_000 else 0.0
-    return fee, stamp_duty
+    return shares * price * rate
 
 
 def calc_us_fee(tx_type: str, shares: float, price: float, is_plus: bool = False) -> float:
@@ -148,7 +186,7 @@ def register(payload: schemas.UserRegister, db: Session = Depends(get_db)):
     user = models.User(
         username=payload.username,
         email=payload.email,
-        password_hash=hash_password(payload.password),
+        hashed_password=hash_password(payload.password),
     )
     db.add(user)
     db.commit()
@@ -219,9 +257,11 @@ def add_watchlist_item(
     current_user: models.User = Depends(get_current_user),
 ):
     market = payload.market.upper()
-    ticker = payload.ticker.strip().upper()
     if market not in ("IDX", "US"):
         raise HTTPException(status_code=400, detail="Market harus IDX atau US")
+    if not payload.ticker.strip():
+        raise HTTPException(status_code=400, detail="Ticker wajib diisi")
+    ticker = normalize_ticker(payload.ticker, market)
 
     existing = (
         db.query(models.WatchlistItem)
@@ -257,7 +297,7 @@ def delete_watchlist_item(
         .filter(
             models.WatchlistItem.user_id == current_user.id,
             models.WatchlistItem.market == market.upper(),
-            models.WatchlistItem.ticker == ticker.upper(),
+            models.WatchlistItem.ticker.in_([ticker.upper(), normalize_ticker(ticker, market)]),
         )
         .first()
     )
@@ -276,42 +316,29 @@ def portfolio_summary(
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
 ):
-    txs = (
-        db.query(models.Transaction)
-        .filter(models.Transaction.user_id == current_user.id)
-        .order_by(models.Transaction.tx_date.asc(), models.Transaction.id.asc())
-        .all()
-    )
+    txs = sorted_transactions(db, current_user.id)
+    stamps = daily_stamp_duty(txs)
 
     positions = {}
     for t in txs:
-        key = t.ticker
-        if key not in positions:
-            positions[key] = {
-                "ticker": t.ticker,
-                "market": t.market,
-                "currency": "USD" if t.market == "US" else "IDR",
-                "shares": 0.0,
-                "total_cost": 0.0,
-                "last_price": float(t.price),
-            }
-        pos = positions[key]
+        key = normalize_ticker(t.ticker, t.market)
+        pos = positions.setdefault(key, {
+            "ticker": key,
+            "market": t.market,
+            "currency": "USD" if t.market == "US" else "IDR",
+            "shares": 0.0,
+            "total_cost": 0.0,
+            "last_price": float(t.price),
+        })
         pos["last_price"] = float(t.price)
 
-        if t.market == "IDX":
-            fee, stamp = calc_idx_fee(t.tx_type, float(t.shares), float(t.price))
-            tx_fee = fee + stamp
-        else:
-            tx_fee = calc_us_fee(t.tx_type, float(t.shares), float(t.price), is_pluang_plus)
-
         if t.tx_type == "BUY":
-            pos["shares"] += float(t.shares)
-            pos["total_cost"] += float(t.shares) * float(t.price) + tx_fee
-        else:
-            if pos["shares"] > 0:
-                avg = pos["total_cost"] / pos["shares"]
-                pos["shares"] -= float(t.shares)
-                pos["total_cost"] = max(pos["shares"] * avg, 0.0)
+            pos["shares"] += t.shares
+            pos["total_cost"] += t.shares * t.price + transaction_fee(t, stamps, is_pluang_plus)
+        elif pos["shares"] > 0:
+            avg = pos["total_cost"] / pos["shares"]
+            pos["shares"] -= t.shares
+            pos["total_cost"] = max(pos["shares"] * avg, 0.0)
 
     holdings = []
     for p in positions.values():
@@ -371,17 +398,19 @@ def create_transaction(
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
 ):
+    require_broker(db, payload.broker_id)
     tx = models.Transaction(
         user_id=current_user.id,
         broker_id=payload.broker_id,
         market=payload.market.upper(),
-        ticker=payload.ticker.upper(),
+        ticker=normalize_ticker(payload.ticker, payload.market),
         tx_type=payload.tx_type.upper(),
         shares=payload.shares,
         price=payload.price,
         tx_date=payload.tx_date,
     )
     db.add(tx)
+    ensure_no_oversell(db, current_user.id)
     db.commit()
     db.refresh(tx)
     return {"id": tx.id, "message": "Transaksi berhasil disimpan"}
@@ -405,6 +434,7 @@ def update_transaction(
         tx.shares = payload.shares
     if payload.price is not None:
         tx.price = payload.price
+    ensure_no_oversell(db, current_user.id)
     db.commit()
     return {"message": "Transaksi diperbarui"}
 
@@ -423,6 +453,7 @@ def delete_transaction(
     if not tx:
         raise HTTPException(status_code=404, detail="Transaksi tidak ditemukan")
     db.delete(tx)
+    ensure_no_oversell(db, current_user.id)
     db.commit()
     return {"message": "Transaksi dihapus"}
 
@@ -460,13 +491,17 @@ def create_dividend(
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
 ):
+    require_broker(db, payload.broker_id)
+    if payload.tax_amount > payload.gross_amount:
+        raise HTTPException(status_code=400, detail="Pajak tidak boleh melebihi dividen kotor")
     div = models.Dividend(
         user_id=current_user.id,
         broker_id=payload.broker_id,
         market=payload.market.upper(),
-        ticker=payload.ticker.upper(),
+        ticker=normalize_ticker(payload.ticker, payload.market),
         gross_amount=payload.gross_amount,
         tax_amount=payload.tax_amount,
+        net_amount=payload.gross_amount - payload.tax_amount,
         pay_date=payload.pay_date,
     )
     db.add(div)
@@ -493,6 +528,10 @@ def update_dividend(
         div.gross_amount = payload.gross_amount
     if payload.tax_amount is not None:
         div.tax_amount = payload.tax_amount
+    if div.tax_amount > div.gross_amount:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="Pajak tidak boleh melebihi dividen kotor")
+    div.net_amount = div.gross_amount - div.tax_amount
     db.commit()
     return {"message": "Dividen diperbarui"}
 
@@ -563,31 +602,25 @@ def wallet_balances(
     for w in wtxs:
         net = float(w.net_amount)
         sign = 1 if w.tx_type == "DEPOSIT" else -1
-        if w.platform == "STOCKBIT":
-            stockbit_idr += sign * net
-        elif w.currency == "USD":
+        if w.currency == "USD":
             pluang_usd += sign * net
-        else:
+        elif w.platform == "PLUANG":
             pluang_idr += sign * net
+        else:
+            stockbit_idr += sign * net
 
     # Hitung arus kas dari transaksi saham
-    txs = db.query(models.Transaction).filter(models.Transaction.user_id == current_user.id).all()
-    stamp_total = 0.0
+    txs = sorted_transactions(db, current_user.id)
+    stamps = daily_stamp_duty(txs)
+    stamp_total = sum(stamps.values())
     for t in txs:
-        gross = float(t.shares) * float(t.price)
+        gross = t.shares * t.price
+        fee = transaction_fee(t, stamps, is_pluang_plus)
+        cash = -(gross + fee) if t.tx_type == "BUY" else gross - fee
         if t.market == "IDX":
-            fee, stamp = calc_idx_fee(t.tx_type, float(t.shares), float(t.price))
-            stamp_total += stamp
-            if t.tx_type == "BUY":
-                stockbit_idr -= (gross + fee + stamp)
-            else:
-                stockbit_idr += (gross - fee - stamp)
+            stockbit_idr += cash
         else:
-            fee = calc_us_fee(t.tx_type, float(t.shares), float(t.price), is_pluang_plus)
-            if t.tx_type == "BUY":
-                pluang_usd -= (gross + fee)
-            else:
-                pluang_usd += (gross - fee)
+            pluang_usd += cash
 
     return {
         "stockbit_idr_balance": round(stockbit_idr, 2),
@@ -630,8 +663,16 @@ def create_wallet_transaction(
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
 ):
-    fee = calc_wallet_fee(payload.payment_method, payload.gross_amount)
-    net = max(payload.gross_amount - fee, 0.0) if payload.tx_type == "DEPOSIT" else payload.gross_amount
+    require_broker(db, payload.broker_id)
+    fee = 0.0
+    if payload.tx_type == "DEPOSIT":
+        if payload.payment_method == "MANUAL":
+            fee = payload.fee_amount
+        else:
+            fee = calc_wallet_fee(payload.payment_method, payload.gross_amount)
+    if fee >= payload.gross_amount:
+        raise HTTPException(status_code=400, detail="Nominal harus lebih besar dari biaya")
+    net = payload.gross_amount - fee
     w = models.WalletTransaction(
         user_id=current_user.id,
         broker_id=payload.broker_id,
@@ -675,6 +716,7 @@ def convert_fx(
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
 ):
+    require_broker(db, payload.broker_id)
     spread = 0.002775
     if payload.direction == "IDR_TO_USD":
         received = (payload.amount / payload.mid_market_rate) * (1 - spread)
@@ -769,6 +811,7 @@ def delete_group(
     )
     if not g:
         raise HTTPException(status_code=404, detail="Grup tidak ditemukan")
+    db.query(models.TickerGroupAssignment).filter(models.TickerGroupAssignment.group_id == g.id).delete()
     db.delete(g)
     db.commit()
     return {"message": "Grup dihapus"}
@@ -779,7 +822,7 @@ def get_assignments(
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
 ):
-    rows = db.query(models.GroupAssignment).filter(models.GroupAssignment.user_id == current_user.id).all()
+    rows = db.query(models.TickerGroupAssignment).filter(models.TickerGroupAssignment.user_id == current_user.id).all()
     return {r.ticker: r.group_id for r in rows}
 
 
@@ -789,15 +832,22 @@ def assign_group(
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
 ):
+    if payload.group_id is not None:
+        group = db.get(models.PortfolioGroup, payload.group_id)
+        if not group or group.user_id != current_user.id:
+            raise HTTPException(status_code=404, detail="Grup tidak ditemukan")
     row = (
-        db.query(models.GroupAssignment)
-        .filter(models.GroupAssignment.user_id == current_user.id, models.GroupAssignment.ticker == payload.ticker.upper())
+        db.query(models.TickerGroupAssignment)
+        .filter(models.TickerGroupAssignment.user_id == current_user.id, models.TickerGroupAssignment.ticker == payload.ticker.upper())
         .first()
     )
-    if row:
+    if payload.group_id is None:
+        if row:
+            db.delete(row)
+    elif row:
         row.group_id = payload.group_id
     else:
-        db.add(models.GroupAssignment(user_id=current_user.id, ticker=payload.ticker.upper(), group_id=payload.group_id))
+        db.add(models.TickerGroupAssignment(user_id=current_user.id, ticker=payload.ticker.upper(), group_id=payload.group_id))
     db.commit()
     return {"message": "Berhasil diperbarui"}
 
@@ -811,6 +861,8 @@ def stock_detail(ticker: str, period: str = Query("6mo")):
         {"date": idx.strftime("%Y-%m-%d"), "close": round(float(row["Close"]), 2)}
         for idx, row in hist.iterrows()
     ]
+    if not chart:
+        raise HTTPException(status_code=404, detail="Ticker tidak ditemukan")
     info = {}
     try:
         info = t.info or {}
@@ -832,8 +884,84 @@ def stock_detail(ticker: str, period: str = Query("6mo")):
         "name": info.get("shortName") or ticker.upper(),
         "sector": info.get("sector") or "-",
         "currency": "IDR" if ticker.upper().endswith(".JK") else "USD",
-        "dividend_yield_pct": round((info.get("dividendYield") or 0) * 100, 2),
+        "dividend_yield_pct": round((info.get("trailingAnnualDividendYield") or 0) * 100, 2),
         "trailing_pe": round(info["trailingPE"], 2) if info.get("trailingPE") else None,
         "chart": chart,
         "corporate_actions": actions,
+    }
+
+@app.get("/analytics/tax-report")
+def get_tax_report(
+    year: int = 2026,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    txs = sorted_transactions(db, current_user.id)
+    divs = (
+        db.query(models.Dividend)
+        .filter(models.Dividend.user_id == current_user.id)
+        .all()
+    )
+
+    stamps = daily_stamp_duty(sorted_transactions(db, current_user.id))
+    positions = {}  # ticker -> {"shares": float, "avg_cost": float}
+    realized_idx = 0.0
+    realized_us = 0.0
+    idx_sell_gross = 0.0
+    idx_pph_final = 0.0
+    us_div_gross = 0.0
+    us_div_tax = 0.0
+    idx_div_gross = 0.0
+    idx_div_tax = 0.0
+
+    for tx in txs:
+        t = normalize_ticker(tx.ticker, tx.market)
+        if t not in positions:
+            positions[t] = {"shares": 0.0, "avg_cost": 0.0}
+        pos = positions[t]
+        tx_year = tx.tx_date.year if hasattr(tx.tx_date, "year") else int(str(tx.tx_date)[:4])
+
+        if tx.tx_type.upper() == "BUY":
+            total_cost = pos["shares"] * pos["avg_cost"] + float(tx.shares) * float(tx.price) + transaction_fee(tx, stamps)
+            pos["shares"] += float(tx.shares)
+            pos["avg_cost"] = total_cost / pos["shares"] if pos["shares"] > 0 else 0.0
+        elif tx.tx_type.upper() == "SELL":
+            qty = min(float(tx.shares), pos["shares"]) if pos["shares"] > 0 else float(tx.shares)
+            pnl = qty * (float(tx.price) - pos["avg_cost"]) - transaction_fee(tx, stamps)
+            pos["shares"] = max(0.0, pos["shares"] - qty)
+
+            if tx_year == year:
+                if tx.market.upper() == "IDX":
+                    realized_idx += pnl
+                    gross_sell = float(tx.shares) * float(tx.price)
+                    idx_sell_gross += gross_sell
+                    idx_pph_final += gross_sell * 0.001  # 0.1% PPh Final jual saham IDX
+                else:
+                    realized_us += pnl
+
+    for d in divs:
+        d_year = d.pay_date.year if hasattr(d.pay_date, "year") else int(str(d.pay_date)[:4])
+        if d_year != year:
+            continue
+        if d.market.upper() == "IDX":
+            idx_div_gross += float(d.gross_amount)
+            idx_div_tax += float(d.tax_amount)
+        else:
+            us_div_gross += float(d.gross_amount)
+            us_div_tax += float(d.tax_amount) if float(d.tax_amount) > 0 else float(d.gross_amount) * 0.15
+
+    return {
+        "year": year,
+        "idx": {
+            "realized_pl_idr": round(realized_idx, 2),
+            "gross_sell_idr": round(idx_sell_gross, 2),
+            "pph_final_0_1_pct_idr": round(idx_pph_final, 2),
+            "dividend_gross_idr": round(idx_div_gross, 2),
+            "dividend_tax_idr": round(idx_div_tax, 2),
+        },
+        "us": {
+            "realized_pl_usd": round(realized_us, 2),
+            "dividend_gross_usd": round(us_div_gross, 2),
+            "dividend_tax_w8ben_usd": round(us_div_tax, 2),
+        },
     }

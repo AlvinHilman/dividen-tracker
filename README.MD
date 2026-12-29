@@ -17,5 +17,22 @@ Aplikasi pelacak portofolio saham dan dividen lintas pasar (Indonesia/IDX & Amer
 ```bash
 cd backend
 venv\Scripts\activate
-pip install fastapi uvicorn sqlalchemy "psycopg[binary]" yfinance python-dotenv
-uvicorn main:app --reload
+pip install -r requirements.txt
+uvicorn main:app --reload --host 0.0.0.0
+```
+File `backend/.env` berisi `DATABASE_URL` dan `SECRET_KEY`.
+
+### 2. Web
+```bash
+cd web
+npm install
+npm run dev
+```
+
+### 3. Mobile
+```bash
+cd mobile
+npm install
+npx expo start
+```
+Isi `EXPO_PUBLIC_API_URL` di `mobile/.env` dengan IP laptop, misalnya `http://192.168.1.9:8000`.
