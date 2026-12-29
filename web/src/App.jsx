@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef } from "react";
 import axios from "axios";
 import {
   Wallet,
@@ -30,9 +30,10 @@ import {
   Line,
 } from "recharts";
 import MiniSparkline from "./components/MiniSparkline";
+import IncomePanel from "./components/IncomePanel";
 import { calcIdxFee, calcUsFee, calcWalletFee, calcFxConversion } from "./utils/fees";
 
-const API_URL = "http://127.0.0.1:8000";
+const API_URL = import.meta.env.VITE_API_URL || "http://127.0.0.1:8000";
 const COLORS = ["#10b981", "#3b82f6", "#f59e0b", "#8b5cf6", "#ec4899", "#06b6d4"];
 
 const api = axios.create({ baseURL: API_URL });
@@ -95,9 +96,12 @@ export default function App() {
   const [stockPeriod, setStockPeriod] = useState("6mo");
   const [stockDetail, setStockDetail] = useState(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState("");
+  const [sparks, setSparks] = useState({});
+  const detailRequest = useRef(0);
 
   // --- FORMS ---
-  const today = new Date().toISOString().split("T")[0];
+  const today = new Date().toLocaleDateString("en-CA");
   const [newGroupName, setNewGroupName] = useState("");
   const [newGroupTarget, setNewGroupTarget] = useState(0);
 
@@ -244,16 +248,25 @@ export default function App() {
     setSelectedTicker(ticker);
     setStockPeriod(period);
     setDetailLoading(true);
+    setDetailError("");
+    setStockDetail(null);
+    const request = ++detailRequest.current;
     try {
-      const res = await api.get(`/stocks/${ticker}/detail?period=${period}`);
-      setStockDetail(res.data);
+      const res = await api.get(`/stocks/${ticker}/detail?period=${period}`, { timeout: 30000 });
+      if (request === detailRequest.current) setStockDetail(res.data);
     } catch (err) {
       console.error("Gagal memuat chart:", err);
-      setStockDetail(null);
+      if (request === detailRequest.current) setDetailError(err.response?.data?.detail || "Chart gagal dimuat. Cek terminal backend.");
     } finally {
-      setDetailLoading(false);
+      if (request === detailRequest.current) setDetailLoading(false);
     }
   };
+
+  const sparkKey = [...new Set([...holdings.map((h) => h.ticker), ...watchlist.IDX, ...watchlist.US])].join(",");
+  useEffect(() => {
+    if (!token || !sparkKey) return;
+    api.get(`/market/sparklines?tickers=${sparkKey}`).then((r) => setSparks(r.data)).catch(() => {});
+  }, [token, sparkKey]);
 
   useEffect(() => {
     if (token && selectedTicker) loadStockDetail(selectedTicker, stockPeriod);
@@ -284,10 +297,11 @@ export default function App() {
     const cleaned = newWatchTicker.trim().toUpperCase();
     if (!cleaned) return;
     try {
-      await api.post("/watchlist", { market, ticker: cleaned });
+      const res = await api.post("/watchlist", { market, ticker: cleaned });
+      const saved = res.data.ticker;
       setWatchlist((prev) => ({
         ...prev,
-        [market]: prev[market].includes(cleaned) ? prev[market] : [...prev[market], cleaned],
+        [market]: prev[market].includes(saved) ? prev[market] : [...prev[market], saved],
       }));
       setNewWatchTicker("");
     } catch (err) {
@@ -587,7 +601,7 @@ export default function App() {
         <header style={{ height: 46, background: "#181b20", borderBottom: "1px solid #262b33", padding: "0 16px", display: "flex", alignItems: "center", justifyContent: "space-between", flexShrink: 0 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
             <span style={{ fontWeight: 800, fontSize: 15, color: "#fff" }}>{selectedTicker}</span>
-            <span style={{ fontSize: 12, color: "#94a3b8" }}>{stockDetail?.name || (loading ? "Memuat..." : "Loading...")}</span>
+            <span style={{ fontSize: 12, color: "#94a3b8" }}>{stockDetail?.name || (detailLoading || loading ? "Memuat..." : selectedTicker)}</span>
             <span style={{ fontSize: 10, padding: "2px 7px", borderRadius: 4, background: "rgba(16,185,129,0.15)", color: "#10b981", border: "1px solid rgba(16,185,129,0.3)", fontWeight: 600 }}>
               {market === "IDX" ? "IDX • Stockbit" : "US • Pluang"}
             </span>
@@ -723,7 +737,7 @@ export default function App() {
                           <div style={{ fontWeight: 700, fontSize: 12, color: "#fff" }}>{h.ticker}</div>
                           <div style={{ fontSize: 10, color: "#64748b" }}>{h.shares} lbr</div>
                         </div>
-                        <MiniSparkline isUp={isUp} seed={h.ticker.charCodeAt(0)} />
+                        <MiniSparkline data={sparks[h.ticker]} />
                         <div style={{ textAlign: "right", minWidth: 80 }}>
                           <div style={{ fontWeight: 600, fontSize: 12, color: "#fff" }}>{formatMoney(h.current_price, h.currency)}</div>
                           <div style={{ fontSize: 10, color: isUp ? "#10b981" : "#f43f5e" }}>
@@ -756,6 +770,7 @@ export default function App() {
                         <div style={{ fontWeight: 700, fontSize: 12, color: "#fff" }}>{t}</div>
                         <div style={{ fontSize: 10, color: "#64748b" }}>{h ? "Dimiliki" : "Pantauan"}</div>
                       </div>
+                      <MiniSparkline data={sparks[t]} />
                       <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                         {h && (
                           <div style={{ textAlign: "right" }}>
@@ -786,6 +801,7 @@ export default function App() {
                 <div style={{ display: "flex", gap: 18 }}>
                   {[
                     ["chart", "Overview & Chart"],
+                    ["income", "Income"],
                     ["corp", "Corp. Action"],
                     ["dividend", "Analitik Dividen"],
                     ["trade", "Input Transaksi / Dividen"],
@@ -843,13 +859,15 @@ export default function App() {
                       {stockDetail && (
                         <span style={{ fontSize: 11, color: "#94a3b8" }}>
                           Div Yield: <strong style={{ color: "#10b981" }}>{stockDetail.dividend_yield_pct}%</strong> • P/E:{" "}
-                          <strong style={{ color: "#e2e8f0" }}>{stockDetail.trailing_pe ?? "-"}</strong>
+                          <strong style={{ color: "#e2e8f0" }}>{stockDetail.trailing_pe ?? "-"}</strong> • PBV: {stockDetail.price_to_book ?? "-"} • ROE: {stockDetail.roe_pct ?? "-"}% • Vol: {stockDetail.chart?.at(-1)?.volume?.toLocaleString("id-ID") ?? "-"}
                         </span>
                       )}
                     </div>
                     <div style={{ flex: 1, minHeight: 160 }}>
                       {detailLoading ? (
                         <div style={{ color: "#64748b", fontSize: 13 }}>Memuat grafik {selectedTicker}...</div>
+                      ) : detailError ? (
+                        <div style={{ color: "#f43f5e", fontSize: 13 }}>{detailError} <button onClick={() => loadStockDetail(selectedTicker, stockPeriod)}>Coba lagi</button></div>
                       ) : stockDetail?.chart?.length > 0 ? (
                         <ResponsiveContainer width="100%" height="100%">
                           <LineChart data={stockDetail.chart}>
@@ -865,6 +883,10 @@ export default function App() {
                       )}
                     </div>
                   </div>
+                )}
+
+                {topTab === "income" && (
+                  <IncomePanel api={api} market={market} holdings={holdings} formatMoney={formatMoney} />
                 )}
 
                 {topTab === "corp" && (

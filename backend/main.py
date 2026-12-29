@@ -9,6 +9,8 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import inspect, text
 from sqlalchemy.orm import Session
 import yfinance as yf
+import math
+from concurrent.futures import ThreadPoolExecutor
 
 import models
 import schemas
@@ -120,8 +122,9 @@ def fetch_live_price(ticker: str, fallback: float = 0.0) -> float:
     try:
         t = yf.Ticker(ticker)
         hist = t.history(period="5d")
-        if not hist.empty:
-            return float(hist["Close"].iloc[-1])
+        closes = hist["Close"].dropna()
+        if not closes.empty:
+            return float(closes.iloc[-1])
     except Exception:
         pass
     return fallback
@@ -131,8 +134,9 @@ def fetch_live_fx(fallback: float = 18419.0) -> float:
     try:
         t = yf.Ticker("USDIDR=X")
         hist = t.history(period="5d")
-        if not hist.empty:
-            return float(hist["Close"].iloc[-1])
+        closes = hist["Close"].dropna()
+        if not closes.empty:
+            return float(closes.iloc[-1])
     except Exception:
         pass
     return fallback
@@ -856,9 +860,17 @@ def assign_group(
 @app.get("/stocks/{ticker}/detail")
 def stock_detail(ticker: str, period: str = Query("6mo")):
     t = yf.Ticker(ticker)
-    hist = t.history(period=period)
+    try:
+        # baris tanpa harga (NaN, sering di saham IDX) membuat respons JSON gagal
+        hist = t.history(period=period, timeout=10).dropna(subset=["Close"])
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Gagal mengambil data Yahoo Finance: {e}")
     chart = [
-        {"date": idx.strftime("%Y-%m-%d"), "close": round(float(row["Close"]), 2)}
+        {
+            "date": idx.strftime("%Y-%m-%d"),
+            "close": round(float(row["Close"]), 2),
+            "volume": int(row["Volume"]) if math.isfinite(row.get("Volume", float("nan"))) else 0,
+        }
         for idx, row in hist.iterrows()
     ]
     if not chart:
@@ -884,8 +896,10 @@ def stock_detail(ticker: str, period: str = Query("6mo")):
         "name": info.get("shortName") or ticker.upper(),
         "sector": info.get("sector") or "-",
         "currency": "IDR" if ticker.upper().endswith(".JK") else "USD",
-        "dividend_yield_pct": round((info.get("trailingAnnualDividendYield") or 0) * 100, 2),
-        "trailing_pe": round(info["trailingPE"], 2) if info.get("trailingPE") else None,
+        "dividend_yield_pct": finite(info.get("trailingAnnualDividendYield"), 100) or 0,
+        "trailing_pe": finite(info.get("trailingPE")),
+        "price_to_book": finite(info.get("priceToBook")),
+        "roe_pct": finite(info.get("returnOnEquity"), 100),
         "chart": chart,
         "corporate_actions": actions,
     }
@@ -965,3 +979,71 @@ def get_tax_report(
             "dividend_tax_w8ben_usd": round(us_div_tax, 2),
         },
     }
+
+
+def finite(value, factor: float = 1):
+    if isinstance(value, (int, float)) and math.isfinite(value):
+        return round(value * factor, 2)
+    return None
+
+
+# --- SPARKLINE (harga asli 1 bulan) ---
+def fetch_closes(ticker: str) -> list:
+    try:
+        hist = yf.Ticker(ticker).history(period="1mo", timeout=10)
+        return [round(float(v), 2) for v in hist["Close"].dropna()]
+    except Exception:
+        return []
+
+
+@app.get("/market/sparklines")
+def sparklines(tickers: str, current_user: models.User = Depends(get_current_user)):
+    names = [t for t in dict.fromkeys(tickers.upper().split(",")) if t][:40]
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        return dict(zip(names, pool.map(fetch_closes, names)))
+
+
+# --- KALENDER & PROYEKSI DIVIDEN ---
+def fetch_dividend_info(ticker: str) -> dict:
+    result = {"annual_dps": 0.0, "events": [], "ok": False}
+    try:
+        t = yf.Ticker(ticker)
+        divs = t.dividends
+        since = date.today() - timedelta(days=365)
+        for day, value in divs.tail(8).items():
+            result["events"].append({"date": day.date().isoformat(), "value": float(value)})
+        result["annual_dps"] = float(sum(v for d, v in divs.items() if d.date() > since))
+        result["ok"] = True
+        upcoming = (t.calendar or {}).get("Ex-Dividend Date")
+        if upcoming and upcoming >= date.today():
+            if not any(e["date"] == upcoming.isoformat() for e in result["events"]):
+                result["events"].append({"date": upcoming.isoformat(), "value": None})
+    except Exception:
+        pass
+    return result
+
+
+@app.get("/income/overview")
+def income_overview(
+    market: str = "IDX",
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    holdings = portfolio_summary(False, db, current_user)["holdings"]
+    holdings = [h for h in holdings if h["market"] == market.upper()]
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        infos = list(pool.map(fetch_dividend_info, [h["ticker"] for h in holdings]))
+    rows, events = [], []
+    for h, info in zip(holdings, infos):
+        dps = info["annual_dps"]
+        rows.append({
+            "ticker": h["ticker"],
+            "ok": info["ok"],
+            "annual_dps": round(dps, 4),
+            "yield_on_cost": round(dps / h["avg_price"] * 100, 2) if h["avg_price"] else 0,
+            "current_yield": round(dps / h["current_price"] * 100, 2) if h["current_price"] else 0,
+            "projected": round(dps * h["shares"], 2),
+        })
+        events += [{"ticker": h["ticker"], **e} for e in info["events"]]
+    events.sort(key=lambda e: e["date"], reverse=True)
+    return {"rows": rows, "events": events[:20], "projected_total": round(sum(r["projected"] for r in rows), 2)}
