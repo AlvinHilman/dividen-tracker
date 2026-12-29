@@ -31,6 +31,7 @@ import {
 } from "recharts";
 import MiniSparkline from "./components/MiniSparkline";
 import IncomePanel from "./components/IncomePanel";
+import ToolsPanel from "./components/ToolsPanel";
 import { calcIdxFee, calcUsFee, calcWalletFee, calcFxConversion } from "./utils/fees";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://127.0.0.1:8000";
@@ -802,6 +803,7 @@ export default function App() {
                   {[
                     ["chart", "Overview & Chart"],
                     ["income", "Income"],
+                    ["tools", "Tools"],
                     ["corp", "Corp. Action"],
                     ["dividend", "Analitik Dividen"],
                     ["trade", "Input Transaksi / Dividen"],
@@ -887,6 +889,10 @@ export default function App() {
 
                 {topTab === "income" && (
                   <IncomePanel api={api} market={market} holdings={holdings} formatMoney={formatMoney} />
+                )}
+
+                {topTab === "tools" && (
+                  <ToolsPanel api={api} ticker={selectedTicker} market={market} />
                 )}
 
                 {topTab === "corp" && (

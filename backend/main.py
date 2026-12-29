@@ -15,6 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 import models
 import schemas
 from auth import create_access_token, get_current_user, hash_password, verify_password
+from features import router as tools_router
 from database import Base, SessionLocal, engine, get_db
 
 # Buat semua tabel di PostgreSQL jika belum ada
@@ -1047,3 +1048,6 @@ def income_overview(
         events += [{"ticker": h["ticker"], **e} for e in info["events"]]
     events.sort(key=lambda e: e["date"], reverse=True)
     return {"rows": rows, "events": events[:20], "projected_total": round(sum(r["projected"] for r in rows), 2)}
+
+
+app.include_router(tools_router)

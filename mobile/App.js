@@ -19,6 +19,7 @@ import { Ionicons } from "@expo/vector-icons";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import Svg, { Polyline, Line } from "react-native-svg";
 import axios from "axios";
+import ToolsButton from "./ToolsScreen";
 
 const API_URL = process.env.EXPO_PUBLIC_API_URL || "http://192.168.1.9:8000";
 const TOKEN_KEY = "stockterminal_token";
@@ -817,6 +818,7 @@ export default function App() {
   }
 
   return (
+    <View style={{ flex: 1 }}>
     <NavigationContainer theme={DarkTheme}>
       <StatusBar barStyle="light-content" backgroundColor="#121417" />
       <Tab.Navigator
@@ -989,6 +991,8 @@ export default function App() {
         </View>
       </Modal>
     </NavigationContainer>
+      <ToolsButton api={api} />
+    </View>
   );
 }
 
