@@ -20,7 +20,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import Svg, { Polyline, Line } from "react-native-svg";
 import axios from "axios";
 
-const API_URL = "http://192.168.1.9:8000";
+const API_URL = process.env.EXPO_PUBLIC_API_URL || "http://192.168.1.9:8000";
 const TOKEN_KEY = "stockterminal_token";
 const Tab = createBottomTabNavigator();
 
@@ -568,7 +568,8 @@ export default function App() {
   // Modal Form Transaksi / Dividen
   const [modalVisible, setModalVisible] = useState(false);
   const [modalMode, setModalMode] = useState("TX");
-  const today = new Date().toISOString().split("T")[0];
+  const now = new Date();
+  const today = new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().split("T")[0];
   const [txTicker, setTxTicker] = useState("BBCA.JK");
   const [txType, setTxType] = useState("BUY");
   const [txShares, setTxShares] = useState("100");
@@ -617,6 +618,7 @@ export default function App() {
       setTransactions(txRes.data || []);
       setDividends(divRes.data || []);
       setBrokers(brokerRes.data || []);
+      api.get("/fx/live").then((r) => setFxRate(String(r.data.rate))).catch(() => {});
 
       try {
         const taxRes = await api.get("/analytics/tax-report?year=2026");
@@ -705,7 +707,8 @@ export default function App() {
   };
 
   const handleSubmitOrderModal = async () => {
-    const brokerId = brokers[0]?.id || 1;
+    const brokerName = market === "US" ? "PLUANG" : "STOCKBIT";
+    const brokerId = (brokers.find((b) => b.name.toUpperCase().includes(brokerName)) || brokers[0])?.id;
     try {
       if (modalMode === "TX") {
         await api.post("/transactions", {
@@ -743,11 +746,16 @@ export default function App() {
       return;
     }
     try {
+      const platform = walletMode === "TOPUP" && walletAccount === "STOCKBIT_IDR" ? "STOCKBIT" : "PLUANG";
+      const brokerId = (brokers.find((b) => b.name.toUpperCase().includes(platform)) || brokers[0])?.id;
       if (walletMode === "TOPUP") {
         await api.post("/wallet/transactions", {
-          account: walletAccount,
+          broker_id: brokerId,
+          platform,
+          payment_method: platform === "STOCKBIT" ? "RDN" : "BCA_DIRECT",
+          currency: "IDR",
           tx_type: "DEPOSIT",
-          amount: amt,
+          gross_amount: amt,
           note: "Top up via Mobile",
           tx_date: today,
         });
@@ -755,14 +763,14 @@ export default function App() {
       } else {
         const rate = Number(fxRate) || 16000;
         const effectiveRate = rate * 1.002775;
-        await api.post("/wallet/fx-convert", {
-          from_currency: "IDR",
-          to_currency: "USD",
-          amount_idr: amt,
-          rate: effectiveRate,
-          tx_date: today,
+        await api.post("/wallet/convert", {
+          broker_id: brokerId,
+          direction: "IDR_TO_USD",
+          amount: amt,
+          mid_market_rate: rate,
+          conv_date: today,
         });
-        Alert.alert("Konversi Berhasil", `${formatMoney(amt, "IDR")} → $${(amt / effectiveRate).toFixed(2)}`);
+        Alert.alert("Konversi Berhasil", `${formatMoney(amt, "IDR")} → $${((amt / rate) * (1 - 0.002775)).toFixed(2)}`);
       }
       setWalletModalVisible(false);
       await loadAll();
@@ -967,7 +975,7 @@ export default function App() {
                 <TextInput style={styles.authInput} placeholder="Kurs dasar USD/IDR (cth: 16000)" placeholderTextColor="#64748b" keyboardType="numeric" value={fxRate} onChangeText={setFxRate} />
                 <Text style={[styles.subText, { marginBottom: 8 }]}>
                   Estimasi dapat (setelah spread 0.2775%): $
-                  {(Number(walletAmount || 0) / ((Number(fxRate) || 16000) * 1.002775)).toFixed(2)}
+                  {((Number(walletAmount || 0) / (Number(fxRate) || 16000)) * (1 - 0.002775)).toFixed(2)}
                 </Text>
               </>
             )}
