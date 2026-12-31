@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { ActivityIndicator, Linking, Modal, SafeAreaView, ScrollView, Text, TextInput, TouchableOpacity, View } from "react-native";
 
 import SocialSection from "./SocialSection";
+import ExtraSection from "./ExtraSection";
 
 const text = { color: "#e2e8f0", marginBottom: 4 };
 const box = { borderWidth: 1, borderColor: "#2a3038", borderRadius: 8, padding: 10, marginBottom: 8 };
@@ -62,6 +63,7 @@ export default function ToolsButton({ api }) {
               </View>
             ))}
             <SocialSection api={api} symbol={symbol} market={market} />
+            <ExtraSection api={api} symbol={symbol} market={market} />
           </ScrollView>
         </SafeAreaView>
       </Modal>
