@@ -10,12 +10,15 @@ from sqlalchemy import inspect, text
 from sqlalchemy.orm import Session
 import yfinance as yf
 import math
+import os
 from concurrent.futures import ThreadPoolExecutor
 
 import models
 import schemas
 from auth import create_access_token, get_current_user, hash_password, verify_password
 from features import router as tools_router
+from live import get_quote
+from live import router as live_router
 from database import Base, SessionLocal, engine, get_db
 
 # Buat semua tabel di PostgreSQL jika belum ada
@@ -120,6 +123,12 @@ def transaction_fee(t, stamps: dict, is_plus: bool = False) -> float:
 
 # --- HELPER HARGA & KURS ---
 def fetch_live_price(ticker: str, fallback: float = 0.0) -> float:
+    key = "GOAPI_API_KEY" if ticker.upper().endswith(".JK") else "FINNHUB_API_KEY"
+    if os.getenv(key):
+        try:
+            return get_quote(ticker)["price"]
+        except HTTPException:
+            return fallback
     try:
         t = yf.Ticker(ticker)
         hist = t.history(period="5d")
@@ -1051,3 +1060,4 @@ def income_overview(
 
 
 app.include_router(tools_router)
+app.include_router(live_router)
