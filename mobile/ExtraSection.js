@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Alert, Text, TextInput, TouchableOpacity, View } from "react-native";
+import { Text, TextInput, TouchableOpacity, View } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import Svg, { Line, Rect } from "react-native-svg";
 
@@ -19,7 +19,7 @@ function Field({ label, value, onChange }) {
   return <TextInput value={value} onChangeText={onChange} keyboardType="numeric" placeholder={label} placeholderTextColor="#64748b" style={[box, text]} />;
 }
 
-export default function ExtraSection({ api, symbol, market }) {
+export default function ExtraSection({ api, symbol, market, section }) {
   const [candles, setCandles] = useState([]);
   const [income, setIncome] = useState(null);
   const [alerts, setAlerts] = useState([]);
@@ -31,6 +31,8 @@ export default function ExtraSection({ api, symbol, market }) {
     AsyncStorage.getItem("price_alerts").then((v) => v && setAlerts(JSON.parse(v))).catch(() => {});
   }, []);
 
+  useEffect(() => { setIncome(null); setCandles([]); }, [market]);
+
   const save = (next) => {
     setAlerts(next);
     AsyncStorage.setItem("price_alerts", JSON.stringify(next)).catch(() => {});
@@ -38,26 +40,6 @@ export default function ExtraSection({ api, symbol, market }) {
   const run = async (fn) => {
     try { setMessage(""); await fn(); } catch (e) { setMessage(e.response?.data?.detail || "Gagal memuat"); }
   };
-
-  // Alert dicek tiap 1 menit selama aplikasi terbuka
-  useEffect(() => {
-    if (!alerts.length) return;
-    const check = async () => {
-      for (const a of alerts) {
-        try {
-          const { price } = (await api.get(`/tools/quote?ticker=${a.ticker}`)).data;
-          if (a.above ? price >= a.price : price <= a.price) {
-            Alert.alert("Price alert", `${a.ticker} sekarang ${price} (target ${a.price})`);
-            save(alerts.filter((x) => x.id !== a.id));
-            return;
-          }
-        } catch (e) {}
-      }
-    };
-    check();
-    const timer = setInterval(check, 60000);
-    return () => clearInterval(timer);
-  }, [alerts]);
 
   const addAlert = () => run(async () => {
     const goal = Number(target);
@@ -86,6 +68,7 @@ export default function ExtraSection({ api, symbol, market }) {
   return (
     <View>
       <Text style={{ color: "#f43f5e" }}>{message}</Text>
+      {section === "Chart" && (<View>
       <Text style={title}>Candlestick 3 bulan</Text>
       <Button label="Tampilkan chart" onPress={loadChart} />
       {candles.length > 0 && (
@@ -108,7 +91,9 @@ export default function ExtraSection({ api, symbol, market }) {
       {alerts.map((a) => (
         <Button key={a.id} label={`${a.ticker} ${a.above ? "≥" : "≤"} ${a.price}  (ketuk untuk hapus)`} onPress={() => save(alerts.filter((x) => x.id !== a.id))} />
       ))}
+      </View>)}
 
+      {section === "Dividen" && (<View>
       <Text style={title}>Dividen</Text>
       <Button label="Muat kalender dividen" onPress={loadIncome} />
       {income && (
@@ -127,6 +112,8 @@ export default function ExtraSection({ api, symbol, market }) {
         <Field key={key} label={label} value={sim[key]} onChange={(v) => setSim({ ...sim, [key]: v })} />
       ))}
       <Text style={text}>Rata-rata baru: {average.toFixed(2)} ({total} lembar)</Text>
+      </View>)}
+
     </View>
   );
 }

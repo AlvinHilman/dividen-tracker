@@ -4,7 +4,7 @@ import { Text, TextInput, TouchableOpacity, View } from "react-native";
 const box = { borderWidth: 1, borderColor: "#2a3038", borderRadius: 8, padding: 10, marginBottom: 8 };
 const text = { color: "#e2e8f0" };
 
-export default function SocialSection({ api, symbol, market }) {
+export default function SocialSection({ api, symbol, market, section }) {
   const [posts, setPosts] = useState([]);
   const [draft, setDraft] = useState("");
   const [shares, setShares] = useState("100");
@@ -40,6 +40,7 @@ export default function SocialSection({ api, symbol, market }) {
 
   return (
     <View>
+      {section === "Virtual" && (<View>
       <Text style={[text, { marginTop: 12, fontWeight: "700" }]}>Virtual trading (isi ticker di atas)</Text>
       <TextInput value={shares} onChangeText={setShares} keyboardType="numeric" style={[box, text]} />
       <View style={{ flexDirection: "row" }}>
@@ -47,7 +48,10 @@ export default function SocialSection({ api, symbol, market }) {
         {button("Jual", () => order("SELL"))}
         {button("Portofolio", portfolio)}
       </View>
+      </View>)}
+
       <Text style={{ color: "#f59e0b" }}>{message}</Text>
+      {section === "Komunitas" && (<View>
       {button("Buka komunitas saham ini", () => load(symbol()))}
       {shown !== "" && (
         <>
@@ -61,6 +65,8 @@ export default function SocialSection({ api, symbol, market }) {
           ))}
         </>
       )}
+      </View>)}
+
     </View>
   );
 }
