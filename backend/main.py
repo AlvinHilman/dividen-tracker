@@ -19,6 +19,7 @@ from auth import create_access_token, get_current_user, hash_password, verify_pa
 from features import router as tools_router
 from live import get_quote
 from live import router as live_router
+from community import router as community_router
 from database import Base, SessionLocal, engine, get_db
 
 # Buat semua tabel di PostgreSQL jika belum ada
@@ -1061,3 +1062,4 @@ def income_overview(
 
 app.include_router(tools_router)
 app.include_router(live_router)
+app.include_router(community_router)

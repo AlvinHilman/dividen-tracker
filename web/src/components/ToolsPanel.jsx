@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer } from "recharts";
 import VirtualPanel from "./VirtualPanel";
+import CommunityPanel from "./CommunityPanel";
 
 const input = { background: "#0f1215", color: "#e2e8f0", border: "1px solid #2a3038", borderRadius: 4, padding: 4, width: 110, margin: 2 };
 const cell = { padding: 4, textAlign: "left" };
@@ -160,7 +161,7 @@ function Simulation() {
 
 export default function ToolsPanel({ api, ticker, market }) {
   const [tab, setTab] = useState("Chart");
-  const tabs = { Chart, Screener, Alert: Alerts, Berita: News, Simulasi: Simulation, Virtual: VirtualPanel };
+  const tabs = { Chart, Screener, Alert: Alerts, Berita: News, Simulasi: Simulation, Virtual: VirtualPanel, Komunitas: CommunityPanel };
   const Active = tabs[tab];
   return (
     <div style={{ fontSize: 12, color: "#e2e8f0", overflow: "auto", maxHeight: "100%" }}>

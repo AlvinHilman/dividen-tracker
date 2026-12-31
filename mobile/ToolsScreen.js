@@ -1,6 +1,8 @@
 import React, { useState } from "react";
 import { ActivityIndicator, Linking, Modal, SafeAreaView, ScrollView, Text, TextInput, TouchableOpacity, View } from "react-native";
 
+import SocialSection from "./SocialSection";
+
 const text = { color: "#e2e8f0", marginBottom: 4 };
 const box = { borderWidth: 1, borderColor: "#2a3038", borderRadius: 8, padding: 10, marginBottom: 8 };
 
@@ -59,6 +61,7 @@ export default function ToolsButton({ api }) {
                 <Text style={{ color: "#94a3b8" }}>Yield {r.yield}% | PER {r.per ?? "-"} | PBV {r.pbv ?? "-"}</Text>
               </View>
             ))}
+            <SocialSection api={api} symbol={symbol} market={market} />
           </ScrollView>
         </SafeAreaView>
       </Modal>
